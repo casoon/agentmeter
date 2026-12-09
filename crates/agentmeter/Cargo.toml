@@ -15,7 +15,6 @@ description.workspace = true
 agentmeter-core.workspace = true
 agentmeter-claude.workspace = true
 agentmeter-codex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 runemark.workspace = true
 
