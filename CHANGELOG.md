@@ -7,6 +7,8 @@ behaviour.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
 
 - **CLI:** `--renderreport` prints the summary, projects and findings as a request for [renderreport](https://github.com/casoon/renderreport) instead of text, so `agentmeter --renderreport | renderreport render - -o usage.pdf` makes a PDF. agentmeter itself gets no new dependency.
@@ -14,7 +16,6 @@ behaviour.
 ### Changed
 
 - **Pages:** the project site uses the current shared theme (0.23.2).
-
 
 ## [0.3.1] - 2026-11-10
 

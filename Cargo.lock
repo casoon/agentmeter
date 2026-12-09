@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agentmeter"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "agentmeter-claude",
  "agentmeter-codex",
@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "agentmeter-claude"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "agentmeter-core",
  "serde",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agentmeter-codex"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "agentmeter-core",
  "ruzstd",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "agentmeter-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
