@@ -8,10 +8,10 @@ usage, each with the evidence behind it, how sure it is and one concrete thing t
 > between minor versions; the changelog lists every change.
 
 <p align="center">
-  <img src=".github/readme/demo.svg" alt="Terminal recording of agentmeter --tool claude --findings --probe: a status block of what was read, then a cache-rebuild finding marked as a lever with its breakdown bars and the 1 h estimate, a baseline-load finding that splits the median session start into configuration and the rest, and the rules that found nothing. The logs are small synthetic sample data, not real usage." width="900">
+  <img src=".github/readme/demo.svg" alt="Terminal recording of agentmeter --tool claude --report overview --probe: a status block of what was read, the summary with days and models, a cache-rebuild finding marked as a lever with its breakdown bars and the 1 h estimate, a baseline-load finding that splits the median session start into configuration and the rest, the rules that found nothing, and the projects. The logs are small synthetic sample data, not real usage." width="900">
 </p>
 
-<p align="center"><sub>Recorded output of <code>agentmeter --findings --probe</code> on synthetic sample logs from <code>examples/demo-logs</code>.</sub></p>
+<p align="center"><sub>Recorded output of <code>agentmeter --report overview --probe</code> on synthetic sample logs from <code>examples/demo-logs</code>.</sub></p>
 
 ## Install
 

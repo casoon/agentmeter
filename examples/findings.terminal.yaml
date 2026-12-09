@@ -1,21 +1,24 @@
-# Recorded with `castwright build findings.terminal.yaml --allow-exec --record` (castwright 0.5.2),
-# run in examples/ with CLAUDE_CONFIG_DIR=demo-logs (synthetic logs, written for this demo) and
-# tests/fixtures/probe/claude on the PATH as `claude` (a recorded, shortened /context answer).
-# SVG export: `castwright build findings.terminal.yaml --format svg -o ../.github/readme --loop-delay 4000`
+# Output of agentmeter 0.4.0 on a 92-column terminal, written into this file in the form
+# `castwright build --allow-exec --record` gives (castwright 0.5.2); the file links of the evidence
+# lines are left out. Run in examples/ with CLAUDE_CONFIG_DIR=demo-logs (synthetic logs, written
+# for this demo) and tests/fixtures/probe/claude on the PATH as `claude` (a recorded, shortened
+# /context answer).
+# SVG export: `castwright build findings.terminal.yaml --format svg -o ../.github/readme --loop-delay 4000`,
+# saved as demo.svg.
 # The closing `wait` holds the finished screen, the loop delay adds to it.
 version: 1
 
 terminal:
   title: agentmeter
   cols: 92
-  rows: 92
+  rows: 111
   theme: catppuccin-mocha
 
 steps:
   - wait: 500
-  - run: agentmeter --tool claude --findings --probe
+  - run: agentmeter --tool claude --report overview --probe
   - output:
-      raw: "agentmeter: asking Claude Code for /context in 1 place (empty directory)…
+      raw: "^D\b\bagentmeter: asking Claude Code for /context in 1 place (empty directory)…
 
         \e[1magentmeter\e[0m · Claude Code · all logs
 
@@ -33,6 +36,33 @@ steps:
         \  \e[1;92m✔\e[0m probe     /context in 1 of 1 places (empty directory); answered locally, no model
 
         \              request · claude -p /context --no-session-persistence --output-format json
+
+
+        \e[1;96mSUMMARY\e[0m
+
+        \  Requests      \e[1m36\e[0m  (sub-agents 0 %)
+
+        \  Sessions      \e[1m6\e[0m  in 1 projects
+
+        \  Input         \e[1m4.4 M\e[0m  cache read 61 % · written 1.7 M (5 min 1.7 M · 1 h 0)
+
+        \                \e[1;92m██████████████▋\e[0m\e[2m·········\e[0m \e[2mshare read from cache\e[0m
+
+        \  Output        \e[1m11k\e[0m
+
+        \  Compactions   none
+
+
+        \e[1;96mDAYS (UTC)\e[0m
+
+        \e[2m  Day          Requests     Input  Input                     Cache  Compactions\e[0m
+
+        \  2026-10-28        36     4.4 M  \e[36m████████████████████████\e[0m\e[2m\e[0m   61 %            0
+
+
+        \e[1;96mMODELS\e[0m
+
+        \  claude-demo                        36  \e[36m████████████████████████\e[0m\e[2m\e[0m
 
 
         \e[1;96mFINDINGS\e[0m   \e[1;93m➜ 1 lever\e[0m   \e[36mℹ 1 to look at\e[0m   \e[1;92m✔ 3 nothing found\e[0m
@@ -182,6 +212,13 @@ steps:
 
         \e[1;92m✔\e[0m long-session    \e[2mnothing to report: 0 of 6 sessions span more than 24 h (longest
 
-        \                  0.4 h) (v1)\e[0m\n"
-    delay: 3
+        \                  0.4 h) (v1)\e[0m
+
+
+        \e[1;96mPROJECTS (top 1 of 1 by input)\e[0m
+
+        \e[2m  Project                  Sessions  Requests   Input  Share                       Cache\e[0m
+
+        \  demo-app                        6        36   4.4 M  100 %  \e[36m███████████████████\e[0m\e[2m\e[0m   61 %\n"
+    delay: 40
   - wait: 12000
