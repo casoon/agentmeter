@@ -11,7 +11,6 @@ dependencies = [
  "agentmeter-core",
  "libc",
  "runemark",
- "serde",
  "serde_json",
 ]
 
