@@ -9,6 +9,7 @@ export default defineConfig({
   integrations: [
     casoonPages({
       name: 'agentmeter',
+      casoon: { path: '/ki-automatisierung/', label: 'KI-Automatisierung' },
       description:
         'Reads the local session logs of Claude Code and Codex and explains usage with evidence: context size, cache rebuilds, session length.',
       tagline: 'Explains coding-agent usage',
