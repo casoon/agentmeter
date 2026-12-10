@@ -1565,6 +1565,18 @@ fn evidence_text(style: Style, roots: &[PathBuf], file: &str, event: &str) -> St
     out
 }
 
+/// An evidence line of a finding, dimmed line by line. The link in it is an escape sequence
+/// that [`Style::dim`] would spell out as text, so the dimming is put around it here.
+fn dim_evidence(style: Style, roots: &[PathBuf], file: &str, event: &str) -> String {
+    let text = evidence_text(style, roots, file, event);
+    if !style.color {
+        return text;
+    }
+    text.lines()
+        .map(|line| format!("\x1b[2m{line}\x1b[0m\n"))
+        .collect()
+}
+
 /// The `file://` address of a log file named relative to one of the places read, if it is there.
 /// Claude Code names files below the place, Codex below the directory that holds it.
 fn file_url(roots: &[PathBuf], file: &str) -> Option<String> {
@@ -1809,7 +1821,7 @@ fn findings_text(
             14,
         );
         for e in &f.evidence {
-            out += &style.dim(&evidence_text(style, roots, &e.file, &e.event));
+            out += &dim_evidence(style, roots, &e.file, &e.event);
         }
         for c in &f.counterexamples {
             out += &wrap(
@@ -2613,6 +2625,33 @@ mod tests {
         assert_eq!(plain, "    evidence  my project/a.jsonl · line:3\n");
         let missing = evidence_text(Style::new(true, None), &roots, "gone.jsonl", "line:3");
         assert_eq!(missing, "    evidence  gone.jsonl · line:3\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dimmed_evidence_of_a_finding_keeps_its_link() {
+        let root = std::env::temp_dir().join(format!("agentmeter-dim-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("p")).unwrap();
+        std::fs::write(root.join("p/a.jsonl"), "").unwrap();
+        let roots = [root.clone()];
+        let dimmed = dim_evidence(Style::new(true, None), &roots, "p/a.jsonl", "line:3");
+        assert!(!dimmed.contains("^["), "{dimmed:?}");
+        assert!(
+            dimmed.starts_with("\x1b[2m    evidence  \x1b]8;;file:///"),
+            "{dimmed:?}"
+        );
+        assert!(
+            dimmed.ends_with("p/a.jsonl\x1b\\p/a.jsonl\x1b]8;;\x1b\\ · line:3\x1b[0m\n"),
+            "{dimmed:?}"
+        );
+        // Every line of a wrapped one is dimmed on its own.
+        let wrapped = dim_evidence(Style::new(true, None), &[], FILE, "line:3");
+        assert_eq!(wrapped.lines().count(), 2);
+        for line in wrapped.lines() {
+            assert!(line.starts_with("\x1b[2m") && line.ends_with("\x1b[0m"));
+        }
+        let plain = dim_evidence(Style::new(false, None), &roots, "p/a.jsonl", "line:3");
+        assert_eq!(plain, "    evidence  p/a.jsonl · line:3\n");
         std::fs::remove_dir_all(root).unwrap();
     }
 
