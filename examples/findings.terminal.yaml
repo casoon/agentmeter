@@ -1,8 +1,8 @@
-# Output of agentmeter 0.4.0 on a 92-column terminal, written into this file in the form
-# `castwright build --allow-exec --record` gives (castwright 0.5.2); the file links of the evidence
-# lines are left out. Run in examples/ with CLAUDE_CONFIG_DIR=demo-logs (synthetic logs, written
-# for this demo) and tests/fixtures/probe/claude on the PATH as `claude` (a recorded, shortened
-# /context answer).
+# Output of agentmeter 0.4.1 on a 92-column terminal, written into this file in the form
+# `castwright build --allow-exec --record` gives (castwright 0.5.2). Run in examples/ with
+# CLAUDE_CONFIG_DIR=demo-logs (synthetic logs, written for this demo) and tests/fixtures/probe on
+# the PATH so `claude` is a recorded, shortened /context answer. The evidence lines carry their
+# file links; the home directory in the link targets is replaced by /Users/me.
 # SVG export: `castwright build findings.terminal.yaml --format svg -o ../.github/readme --loop-delay 4000`,
 # saved as demo.svg.
 # The closing `wait` holds the finished screen, the loop delay adds to it.
@@ -18,7 +18,7 @@ steps:
   - wait: 500
   - run: agentmeter --tool claude --report overview --probe
   - output:
-      raw: "^D\b\bagentmeter: asking Claude Code for /context in 1 place (empty directory)…
+      raw: "agentmeter: asking Claude Code for /context in 1 place (empty directory)…
 
         \e[1magentmeter\e[0m · Claude Code · all logs
 
@@ -105,13 +105,13 @@ steps:
 
         \              pauses over 5 min (sample 6 log files)\e[0m
 
-        \e[2m    evidence  -Users-me-GitHub-demo-app/demo-1.jsonl · msg_demo-1_10
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-1.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-1.jsonl\e]8;;\e\\\\ · msg_demo-1_10\e[0m
 
-        \e[0m\e[2m    evidence  -Users-me-GitHub-demo-app/demo-2.jsonl · msg_demo-2_10
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-2.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-2.jsonl\e]8;;\e\\\\ · msg_demo-2_10\e[0m
 
-        \e[0m\e[2m    evidence  -Users-me-GitHub-demo-app/demo-3.jsonl · msg_demo-3_10
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-3.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-3.jsonl\e]8;;\e\\\\ · msg_demo-3_10\e[0m
 
-        \e[0m\e[2m    but       \e[0m\e[2ma pause is part of the work; the rebuild after it is expected, not
+        \e[2m    but       \e[0m\e[2ma pause is part of the work; the rebuild after it is expected, not
 
         \              avoidable by itself\e[0m
 
@@ -181,13 +181,13 @@ steps:
 
         \              period (sample 6 clean session starts)\e[0m
 
-        \e[2m    evidence  -Users-me-GitHub-demo-app/demo-6.jsonl · msg_demo-6_2
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-6.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-6.jsonl\e]8;;\e\\\\ · msg_demo-6_2\e[0m
 
-        \e[0m\e[2m    evidence  -Users-me-GitHub-demo-app/demo-5.jsonl · msg_demo-5_2
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-5.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-5.jsonl\e]8;;\e\\\\ · msg_demo-5_2\e[0m
 
-        \e[0m\e[2m    evidence  -Users-me-GitHub-demo-app/demo-4.jsonl · msg_demo-4_2
+        \e[2m    evidence  \e]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-4.jsonl\e\\\\-Users-me-GitHub-demo-app/demo-4.jsonl\e]8;;\e\\\\ · msg_demo-4_2\e[0m
 
-        \e[0m\e[2m    but       \e[0m\e[2mthe first request also contains your first prompt and attachments\e[0m
+        \e[2m    but       \e[0m\e[2mthe first request also contains your first prompt and attachments\e[0m
 
         \e[2m    but       \e[0m\e[2ma session started from another directory or with a large first task
 
