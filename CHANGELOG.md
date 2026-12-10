@@ -9,6 +9,8 @@ behaviour.
 
 ### Changed
 
+- **Pages:** the project site uses the current shared theme (0.26.0).
+- **Pages:** the start page shows one finding in the hero instead of the full output, followed by the way from the logs to a finding, the session start with `--probe`, the reports, what is read and the limits; the examples gain the `--probe` output on the sample logs.
 - **Pages:** the README demo and the findings example show the output of 0.4.1, with the file links of the evidence lines; the link targets name `/Users/me` instead of the author's home directory.
 
 ## [0.4.1] - 2026-12-10
