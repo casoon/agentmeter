@@ -1,0 +1,93 @@
+[1magentmeter[0m · Claude Code · all logs
+
+[1;96mREAD[0m
+  [1;92m✔[0m logs      6 files, 72 lines from demo-logs/projects · version 2.1.309
+  [1;92m✔[0m observed  2026-10-28T09:00:05Z – 2026-10-28T14:22:05Z · 36 requests in all
+  [1;92m✔[0m quality   every line readable
+  [1;92m✔[0m rules     5 of 5 measurable in this source
+  [1;92m✔[0m probe     /context in 1 of 1 places (empty directory); answered locally, no
+              model request · claude -p /context --no-session-persistence
+              --output-format json
+
+[1;96mFINDINGS[0m   [1;93m➜ 1 lever[0m   [36mℹ 1 to look at[0m   [1;92m✔ 3 nothing found[0m
+[2m────────────────────────────────────────────────────────────────────────────────
+[0m
+[1;93m➜ cache-rebuild[0m                                     [2mlever · info · observed · v1[0m
+  ⇒ [1ma 1 h cache lifetime for the main conversation (promptCacheTtl) would
+    have turned 6 rebuilds into cache reads: about 1.4 M saved against 410k more
+    for longer-lived writes, net 964k input-token equivalents (39.4 % of this
+    period's input cost)[0m
+
+    pause over 1 h                 [1;93m[0m[2m················[0m       0[2m  0 rebuilds[0m
+    5 min expired, main session    [1;93m████████████████[0m[2m[0m   1.2 M[2m  6 rebuilds[0m
+    5 min expired, sub-agents      [1;93m[0m[2m················[0m       0[2m  0 rebuilds[0m
+    cause unknown                  [1;93m[0m[2m················[0m       0[2m  0 rebuilds[0m
+    expected (model, compaction)   [1;93m[0m[2m················[0m       0[2m  0 rebuilds[0m
+    1 h lifetime, estimate         [2msaves 1.4 M · costs 410k more · net +964k[0m
+
+    measured  6 of 6 pauses over 5 min were followed by a cache write of 100k+
+              (1.2 M tokens); of these 0 expected (model change or compaction),
+              0 gap over 1 h, 6 5 min cache likely expired, 0 cause unknown
+              [2mpauses over 5 min followed by a cache write of 100k+ = 6
+              rebuilds of 6 pauses over 5 min (sample 6 log files)[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-1.jsonl\-Users-me-GitHub-demo-app/demo-1.jsonl]8;;\ · msg_demo-1_10[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-2.jsonl\-Users-me-GitHub-demo-app/demo-2.jsonl]8;;\ · msg_demo-2_10[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-3.jsonl\-Users-me-GitHub-demo-app/demo-3.jsonl]8;;\ · msg_demo-3_10[0m
+[2m    but       [0m[2ma pause is part of the work; the rebuild after it is expected,
+              not avoidable by itself[0m
+[2m    but       [0m[2man edited memory file, a changed tool list or a split cache
+              prefix also rewrites the cache[0m
+[2m    but       [0m[2mthe cache lifetime of the earlier writes is only known if the
+              file shows them[0m
+[2m    but       [0m[2mthe 1 h estimate replays this period with list-price ratios
+              for the main conversation only; another work pattern gives another
+              result[0m
+    [1mnext[0m      check in the evidence files whether the pauses match your work; a
+              sub-agent file that pauses for minutes usually waits on a long
+              tool run
+
+[36mℹ baseline-load[0m                              [2mlook at it · notice · observed · v1[0m
+  ⇒ [1mtoday's configuration is 33k of the median start 81k (41 %); 39k more is
+    in every start (front end, project instructions, a short first prompt) and
+    9k varies per session; 6 of 6 starts came from claude-desktop, whose own
+    instructions and tools /context in the CLI does not see[0m
+
+    spread of session starts       [36m                   ├━┃━┤[0m
+      [2msmallest 72k · quartiles 76k / 84k · median 81k · largest 88k[0m
+    median start, split            [1;93m██████████[0m[36m▓▓▓▓▓▓▓▓▓▓▓[0m[2m░░░[0m     81k
+      [1;93m█[0m configuration (/context, empty directory)               33k
+      [36m▓[0m rest of the smallest start                              39k
+      [2m░[0m varies per session (median minus smallest)               9k
+
+    [1mtoday's configuration, /context in an empty directory · claude-test[0m
+    System tools                   [1;93m████████████████[0m[2m[0m     19k
+    Skills                         [1;93m████████▎[0m[2m·······[0m     10k
+    System prompt                  [1;93m██▌[0m[2m·············[0m      3k
+    Memory files                   [1;93m█▏[0m[2m··············[0m      1k
+    [2mloaded on demand, not sent at start: MCP tools (deferred) 12k[0m
+    MCP servers: docs 1k
+    memory files: ~/.claude/CLAUDE.md 1k
+
+    measured  initial context of 6 clean session starts: median 81k (quartiles
+              76k / 84k); not counted: 0 resumed or forked, 0 without log start
+              [2mmedian initial context = 81020 tokens of 6 session starts in
+              the period (sample 6 clean session starts)[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-6.jsonl\-Users-me-GitHub-demo-app/demo-6.jsonl]8;;\ · msg_demo-6_2[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-5.jsonl\-Users-me-GitHub-demo-app/demo-5.jsonl]8;;\ · msg_demo-5_2[0m
+[2m    evidence  ]8;;file:///Users/me/agentmeter/examples/demo-logs/projects/-Users-me-GitHub-demo-app/demo-4.jsonl\-Users-me-GitHub-demo-app/demo-4.jsonl]8;;\ · msg_demo-4_2[0m
+[2m    but       [0m[2mthe first request also contains your first prompt and
+              attachments[0m
+[2m    but       [0m[2ma session started from another directory or with a large first
+              task starts larger[0m
+[2m    but       [0m[2mthe probe measures today's configuration; the period may have
+              run with another[0m
+    [1mnext[0m      compare the largest configuration parts with what you use; in
+              Claude Code, /context in a session lists every tool, skill and
+              memory file
+
+[1;92m✔[0m compact-thrash  [2mnothing to report: no automatic compaction pair in the
+                  period (v1)[0m
+[1;92m✔[0m big-context     [2mnothing to report: 0 of 36 requests above 500k (0.0 % of
+                  tokens, below 10 %); largest context 209k (v2)[0m
+[1;92m✔[0m long-session    [2mnothing to report: 0 of 6 sessions span more than 24 h
+                  (longest 0.4 h) (v1)[0m

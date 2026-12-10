@@ -2,24 +2,29 @@
 import { readFile } from 'node:fs/promises';
 import config from 'virtual:casoon-pages/config';
 import {
-  AnchorGrid,
   Badge,
   Badges,
   BuildOutput,
   CallToAction,
   CodeBlock,
+  ElementList,
   Faq,
-  Features,
+  Figure,
+  Flow,
   Hero,
   Install,
   Quickstart,
   ReleaseHighlights,
+  Section,
+  StatBand,
   Terminal,
+  Tradeoffs,
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
 import { parseChangelog } from '@casoon/pages-theme/lib/changelog';
 import { url } from '@casoon/pages-theme/url';
 import findings from '../../../examples/findings.ansi?raw';
+import probe from '../../../examples/probe.ansi?raw';
 import summary from '../../../examples/summary.ansi?raw';
 
 // Skip "Unreleased": it has no version to show as "New in v…" yet.
@@ -29,109 +34,200 @@ const latestRelease = config.changelog
     )
   : undefined;
 
-// The hero shows the first finding only; the full output is 70+ lines and pushed the title
-// below the fold.
-const findingsLines = findings.split('\n');
-const heroFindings = findingsLines
-  .slice(0, findingsLines.findIndex((line) => line.includes("today's configuration, /context")))
-  .join('\n')
-  .trimEnd();
+const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\/g, '');
+
+/** Lines from the first one matching `from` up to (not including) the first after it matching `to`. */
+function excerpt(source: string, from: RegExp, to: RegExp): string {
+  const lines = source.split('\n');
+  const start = lines.findIndex((line) => from.test(plain(line)));
+  if (start < 0) throw new Error(`excerpt: no line matches ${from}`);
+  const rest = lines.slice(start + 1).findIndex((line) => to.test(plain(line)));
+  if (rest < 0) throw new Error(`excerpt: no line after ${from} matches ${to}`);
+  return lines
+    .slice(start, start + 1 + rest)
+    .join('\n')
+    .trimEnd();
+}
+
+// First finding of the real findings example: header, conclusion and the measured breakdown.
+const findingExcerpt = excerpt(findings, /^[➜ℹ] [a-z-]+ /, /^\s+measured\s/);
+// The --probe split of the session start in the synthetic sample logs.
+const probeExcerpt = excerpt(probe, /^ℹ baseline-load /, /^\s+measured\s/);
+
 const usage = `agentmeter                      # menu of reports on a terminal
 agentmeter --report overview    # totals, findings and projects in one
 agentmeter --report waste       # repeats, compactions, sub-agents; reads tool calls
-agentmeter --findings           # rules with measure, evidence and next step
+agentmeter --findings --probe   # rules, with /context for the session start
 agentmeter --tool codex --since 7d
 agentmeter --compare 7d         # the last 7 days next to the 7 before
-agentmeter --tool-calls         # repeated reads and failures, large outputs
-agentmeter --json               # the same data, one entry per source
-agentmeter --check data-quality # exit 1 on unreadable or missing data`;
+agentmeter --json               # the same data, one entry per source`;
 ---
 
 <Base>
   <Hero
-    title="See where your agent tokens go."
-    lead="agentmeter reads the session logs Claude Code and Codex already write to your disk and explains your usage: context size, cache rebuilds, session length, the size of the first request. Each number comes with its evidence and what it does not prove. Read-only, local, no network; only --probe starts another program, Claude Code itself."
+    title="Claude Code and Codex usage, explained from local logs."
+    lead="agentmeter reads the session logs both agents already write and reports totals and findings: context size, cache rebuilds, the size of a session start, compactions. Each finding names what it measured, the log lines behind it, what it does not prove and a next step."
   >
-    <Install
-      commands={[
-        {
-          label: 'cargo',
-          command: 'cargo install agentmeter',
-        },
-      ]}
-    />
+    <Install commands={[{ label: 'cargo', command: 'cargo install agentmeter' }]} />
     <Badges>
       <Badge>MIT</Badge>
       <Badge>Rust</Badge>
-      <Badge>Early development — 0.x</Badge>
+      <Badge>Read-only · no network</Badge>
+      <Badge>macOS · Linux</Badge>
     </Badges>
-    <Terminal slot="output" title="agentmeter --findings" dots ansi={heroFindings} />
+    <Figure slot="output" title="cache-rebuild · lever">
+      <ElementList
+        items={[
+          {
+            term: 'result',
+            body: 'A 1 h cache lifetime for the main conversation would have turned 6 rebuilds into cache reads: net 964k input-token equivalents.',
+          },
+          {
+            term: 'measured',
+            body: '6 of 6 pauses over 5 min were followed by a cache write of 100k+ (1.2 M tokens).',
+          },
+          {
+            term: 'evidence',
+            body: '`demo-1.jsonl · msg_demo-1_10`, linked to the log file, and two more.',
+          },
+          {
+            term: 'but',
+            body: 'A pause is part of the work; the rebuild after it is expected, not avoidable by itself.',
+          },
+          {
+            term: 'next',
+            body: 'Check in the evidence files whether the pauses match your work.',
+          },
+        ]}
+      />
+    </Figure>
+    <p slot="caption">
+      One finding of <code>agentmeter --findings</code> on the synthetic sample logs, shortened.
+    </p>
   </Hero>
 
-  <AnchorGrid
+  <StatBand
     items={[
+      { value: '2', label: 'sources: Claude Code and Codex CLI' },
+      { value: '14', label: 'rules in the documented catalogue' },
+      { value: '5', label: 'reports, each answering one question' },
+      { value: '0', label: 'network requests' },
+    ]}
+  />
+
+  <Flow
+    eyebrow="How it works"
+    title="From the log files to a finding"
+    lead="Nothing is installed into the agents and nothing is sent anywhere. agentmeter reads what is already on disk."
+    stages={[
       {
-        label: 'Diagnosis',
-        title: 'Evidence, not verdicts',
-        body: 'Every rule reports a number from your own logs, its sample size and what it does not prove. The catalogue is documented.',
-        href: url('docs/reference/findings/'),
+        label: 'Logs',
+        artifact: '~/.claude · ~/.codex',
+        title: 'Session logs',
+        body: 'The JSONL files Claude Code and Codex write for every session. Read-only.',
       },
       {
-        label: 'Sources',
-        title: 'Claude Code and Codex',
-        body: 'Which fields are read from which log, and where the formats are not official.',
-        href: url('docs/reference/log-formats/'),
+        label: 'Adapter',
+        artifact: 'usage fields',
+        title: 'One adapter per source',
+        body: 'Token counts, timestamps, model and session ids. Message content only for options that say so.',
       },
       {
-        label: 'Privacy',
-        title: 'Usage fields only',
-        body: 'No prompt, command or output text is kept, no network access. By default only token counts, timestamps, model and session ids; tool calls and skills are read only when you ask for them.',
-        href: url('docs/'),
+        label: 'Rules',
+        artifact: '--findings',
+        title: 'Measures with limits',
+        body: 'Each rule reports a value, its sample, the evidence lines and what it does not prove.',
+      },
+      {
+        label: 'Output',
+        artifact: 'text · JSON · PDF',
+        title: 'Text, JSON or PDF',
+        body: 'A menu or text on the terminal, JSON for scripts and AI, a PDF through renderreport.',
       },
     ]}
   />
 
-  <Features
-    items={[
-      {
-        title: 'Context, not only cost',
-        body: 'A high cache share hides large contexts: every request rereads them. agentmeter shows how much of your input comes from requests above 500k.',
-      },
-      {
-        title: 'First-request size',
-        body: 'How large a session already is before you type anything. Growth over time points at configuration, but the logs cannot say which part.',
-      },
-      {
-        title: 'Cache rebuilds',
-        body: 'Large cache writes after a pause, with the cause marked unknown when the logs do not show it.',
-      },
-      {
-        title: 'Analyses you ask for',
-        body: 'Two periods side by side, a timeline of starts, compactions and pauses, sub-agent usage, repeated tool calls, instruction files and unused skills: each is a flag of its own and reads nothing without it.',
-      },
-      {
-        title: 'Data gaps stated',
-        body: 'Observed period, files without usage, unreadable entries and rules a source cannot support are listed, so "no findings" never hides "no data".',
-      },
-    ]}
-  />
+  <Section
+    width="wide"
+    eyebrow="Findings"
+    title="A number from your logs, and what it does not prove"
+    lead="`--findings` runs the rules over the same data as the totals. A finding is a lever, something to look at, nothing found or not measurable in this source. Under the value follow the measure with its sample, evidence lines with session and message ids (linked to the log file on a terminal), `but` lines with what else explains the number, and a next step to check. agentmeter changes nothing itself."
+    links={[{ label: 'Rule catalogue', href: url('docs/reference/findings/') }]}
+  >
+    <Terminal title="agentmeter --findings · one author's logs, shortened" dots ansi={findingExcerpt} />
+  </Section>
+
+  <Section
+    width="wide"
+    eyebrow="Session start"
+    title="What a session carries before the first answer"
+    lead="The first request of a session already holds system prompt, tools, skills and instruction files. `--probe` asks Claude Code itself through `/context` in an empty directory and splits the median start into today's configuration, the fixed rest and what varies per session. It is answered locally, without a model request or session file, but it starts `claude` with that directory's configuration, so it is an option and never a default."
+    links={[{ label: 'baseline-load', href: url('docs/reference/findings/') }]}
+  >
+    <Terminal title="agentmeter --findings --probe · synthetic sample logs, shortened" dots ansi={probeExcerpt} />
+  </Section>
+
+  <Section
+    eyebrow="Reports"
+    title="Several analyses under one question"
+    lead="On a terminal `agentmeter` opens a menu of these reports; each is also a flag for scripts and pipes."
+    links={[{ label: 'All options', href: url('docs/') }]}
+  >
+    <ElementList
+      items={[
+        { term: '--report overview', body: 'Totals, findings and the projects that drive the input.' },
+        { term: '--report changes', body: 'The last 7 days next to the 7 before, with both values, change and denominators. Shows changes, never causes.' },
+        { term: '--report waste', body: 'Repeated tool calls, compactions and sub-agents. Reads tool calls.' },
+        { term: '--report start', body: 'Instruction files of this directory and installed skills, and whether they load at session start.' },
+        { term: '--report ai', body: 'The findings as compact JSON for an AI to work through.' },
+      ]}
+    />
+  </Section>
 
   <div id="build-output">
     <BuildOutput
-      caption="Summary and projects with figures from one author's Claude Code logs over seven days; the project names are replaced. The tool is in early development."
+      caption="Summary and projects with figures from one author's Claude Code logs over seven days; the project names are replaced."
       file="examples/summary.ansi"
     >
       <Terminal ansi={summary} />
     </BuildOutput>
   </div>
 
+  <Section
+    eyebrow="Privacy"
+    title="Usage fields by default, content only on request"
+    lead="The logs hold whole conversations. agentmeter keeps the part it needs and says when an option reads more."
+  >
+    <ElementList
+      items={[
+        { term: 'always', body: 'Token counts, timestamps, model, session and message ids, the project directory.' },
+        { term: '--tool-calls', body: 'Call ids, file paths, a fingerprint of each command and the byte size of results. No command or output text is kept or printed.' },
+        { term: '--skills', body: 'The skill name of `Skill` calls and the headers of installed skills.' },
+        { term: 'never', body: 'Prompt, answer, command or output text; network access of any kind.' },
+      ]}
+    />
+  </Section>
+
+  <Tradeoffs
+    eyebrow="Limits"
+    title="What the logs cannot tell"
+    lead="agentmeter states these on every run instead of hiding them behind a score."
+    items={[
+      'Subscription quotas are not stored locally, so the remaining quota is unknown.',
+      'The log formats are not official and change with agent versions; every source reports the versions it read.',
+      'A cause the log does not show stays "unknown", for example why a cache was rebuilt.',
+      'Thresholds are fixed and not yet calibrated against many users.',
+      'Claude Code deletes transcripts after 30 days by default; older periods may be incomplete.',
+    ]}
+  />
+
   {latestRelease && <ReleaseHighlights release={latestRelease} />}
 
   <Quickstart
     lead="Install it, run it. On a terminal it opens a menu; with a flag or in a pipe it prints text."
     steps={[
-      'Install with <code>cargo install agentmeter</code>, or take a binary from the GitHub releases.',
-      'Run <code>agentmeter</code> and open a row, or name a view: <code>agentmeter --findings</code>.',
+      'Install with <code>cargo install agentmeter</code>, or take a signed binary from the GitHub releases.',
+      'Run <code>agentmeter</code> and open a row, or name a report: <code>agentmeter --report overview</code>.',
       'Narrow it with <code>--tool codex</code>, <code>--since 7d</code> or <code>--project &lt;name&gt;</code>.',
     ]}
   >
@@ -146,11 +242,11 @@ agentmeter --check data-quality # exit 1 on unreadable or missing data`;
       },
       {
         q: 'Which agents are supported?',
-        a: 'Claude Code and Codex CLI are the targets. Other agents are possible later because every source is its own adapter.',
+        a: 'Claude Code and Codex CLI. Other agents are possible later because every source is its own adapter.',
       },
       {
-        q: 'Can it show my remaining subscription quota?',
-        a: 'No. Subscription limits are not stored locally, so agentmeter cannot know how much of a quota is left.',
+        q: 'Does it change my configuration?',
+        a: 'No. It reads logs and, for some options, settings and instruction files. Every next step is for you to check and apply.',
       },
       {
         q: 'Is it released?',
@@ -160,7 +256,7 @@ agentmeter --check data-quality # exit 1 on unreadable or missing data`;
   />
 
   <CallToAction
-    title="Find out where your tokens go."
+    title="Read the rule catalogue and the log formats."
     href={url('docs/')}
     label="Read the documentation"
   />

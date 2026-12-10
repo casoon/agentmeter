@@ -22,6 +22,13 @@ const examples_ = [
     tags: ['diagnosis', 'tips'],
     description: 'Rules over the same data: each finding carries a number and a tip.',
   },
+  {
+    slug: 'probe',
+    title: 'Session start with --probe',
+    file: 'probe.ansi',
+    tags: ['diagnosis', 'session start'],
+    description: 'Findings on the synthetic sample logs with `--probe`: the median session start split into today\'s configuration, the fixed rest and what varies per session.',
+  },
 ];
 
 export const examples: ShowcaseExample[] = examples_.map(({ file, ...meta }) => {
