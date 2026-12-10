@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **Pages:** the README demo and the findings example show the output of 0.4.1, with the file links of the evidence lines; the link targets name `/Users/me` instead of the author's home directory.
+
 ## [0.4.1] - 2026-12-10
 
 ### Changed

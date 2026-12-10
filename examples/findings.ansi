@@ -1,52 +1,52 @@
 [1magentmeter[0m · Claude Code · last 7 days
 
 [1;96mREAD[0m
-  [1;92m✔[0m logs      4,671 files, 3,654,235 lines from ~/.claude/projects ·
+  [1;92m✔[0m logs      4,712 files, 3,696,137 lines from ~/.claude/projects ·
               version 2.1.170 – 2.1.335
-  [1;92m✔[0m observed  2026-06-14T17:33:36Z – 2026-12-09T18:53:37Z · 386,681 requests in all
-  [1;93m⚠[0m gaps      78 of 179 days between the first and the last request have none, in 6 runs
+  [1;92m✔[0m observed  2026-06-14T17:33:36Z – 2026-12-10T10:27:51Z · 389,866 requests in all
+  [1;93m⚠[0m gaps      78 of 180 days between the first and the last request have none, in 6 runs
               · longest 26 days (2026-07-05 – 2026-07-30). A day without requests can be
               a pause or missing logs; the logs do not say which.
   [1;92m✔[0m quality   every line readable
   [1;93m⚠[0m limit     9 files without usage
   [1;93m⚠[0m limit     66 usage lines without cache lifetime split (5 min / 1 h)
   [1;93m⚠[0m limit     unknown entry types: agent-setting (343), artifact-autoreact-ledger (285),
-              artifact-comment-monitor (55), bridge-session (52,984),
-              data-flow-incomplete (78), data-flow-records (136,537), denial-counts
-              (170), derived-from (357), failed (1), fork-context-ref (10), frame-link
-              (1,319), launched (9), pr-link (25,982), result (122), started (129),
-              tools-used (8,996), worktree-state (71)
-  [2m·[0m info      364,013 duplicate lines merged, 0 sub-agent replays dropped
+              artifact-comment-monitor (55), bridge-session (54,269),
+              data-flow-incomplete (81), data-flow-records (140,317), denial-counts
+              (193), derived-from (373), failed (1), fork-context-ref (11), frame-link
+              (1,319), launched (9), pr-link (26,309), result (122), started (129),
+              tools-used (9,162), worktree-state (71)
+  [2m·[0m info      366,995 duplicate lines merged, 0 sub-agent replays dropped
   [1;93m⚠[0m rules     4 of 5 measurable in this source
 
 [1;96mFINDINGS[0m   [36mℹ 2 to look at[0m   [1;92m✔ 2 nothing found[0m   [2m⊝ 1 not measurable[0m
 [2m────────────────────────────────────────────────────────────────────────────────────────
 [0m
 [36mℹ cache-rebuild[0m                                      [2mlook at it · notice · observed · v1[0m
-  ⇒ [1m98 rebuilds (18.9 M) are in sub-agent files, which wrote 100 % of their caches
+  ⇒ [1m93 rebuilds (17.7 M) are in sub-agent files, which wrote 100 % of their caches
     with 5 min while the main conversation wrote 100 % with 1 h; the log does not show
-    whether a setting reaches sub-agents; 290 of 388 unexpected rebuilds (43.4 M) follow
+    whether a setting reaches sub-agents; 310 of 403 unexpected rebuilds (46.4 M) follow
     pauses over 1 h, which no cache lifetime covers[0m
 
-    pause over 1 h                 [36m████████████████████████[0m[2m[0m  43.4 M[2m  290 rebuilds[0m
+    pause over 1 h                 [36m████████████████████████[0m[2m[0m  46.4 M[2m  310 rebuilds[0m
     5 min expired, main session    [36m[0m[2m························[0m       0[2m  0 rebuilds[0m
-    5 min expired, sub-agents      [36m██████████▍[0m[2m·············[0m  18.9 M[2m  98 rebuilds[0m
+    5 min expired, sub-agents      [36m█████████▏[0m[2m··············[0m  17.7 M[2m  93 rebuilds[0m
     cause unknown                  [36m[0m[2m························[0m       0[2m  0 rebuilds[0m
-    expected (model, compaction)   [36m█▉[0m[2m······················[0m   3.4 M[2m  16 rebuilds[0m
+    expected (model, compaction)   [36m█▋[0m[2m······················[0m   3.2 M[2m  15 rebuilds[0m
 
-    measured  404 of 2,145 pauses over 5 min were followed by a cache write of 100k+
-              (65.8 M tokens); of these 16 expected (model change or compaction), 290
-              gap over 1 h, 98 5 min cache likely expired, 0 cause unknown
-              [2mpauses over 5 min followed by a cache write of 100k+ = 404 rebuilds of
-              2,145 pauses over 5 min (sample 4,654 log files)[0m
-[2m    evidence  -Users-me-GitHub-project-06/[0m
-[2m              05cbd411-d4f8-4b38-af29-605100d1b716.jsonl · msg_011Chei5FvGdnyg8gSZmmf4u[0m
-[2m    evidence  -Users-me-GitHub-project-06/[0m
-[2m              05cbd411-d4f8-4b38-af29-605100d1b716.jsonl · msg_011Chev4CwZG4vjCtuAbjXJ6[0m
-[2m    evidence  -Users-me-GitHub-project-06/[0m
-[2m              660f4ef1-aba9-47ab-b40c-15a19caf861c/subagents/[0m
-[2m              agent-a5f5457885d004a8a.jsonl · msg_011ChjUSVxqmZgdeNwkyquMs[0m
-[0m[2m    but       [0m[2ma pause is part of the work; the rebuild after it is expected, not
+    measured  418 of 2,199 pauses over 5 min were followed by a cache write of 100k+
+              (67.3 M tokens); of these 15 expected (model change or compaction), 310
+              gap over 1 h, 93 5 min cache likely expired, 0 cause unknown
+              [2mpauses over 5 min followed by a cache write of 100k+ = 418 rebuilds of
+              2,199 pauses over 5 min (sample 4,695 log files)[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/05cbd411-d4f8-4b38-af29-605100d1b716.jsonl\-Users-me-GitHub-project-06/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/05cbd411-d4f8-4b38-af29-605100d1b716.jsonl\05cbd411-d4f8-4b38-af29-605100d1b716.jsonl]8;;\ · msg_011Chei5FvGdnyg8gSZmmf4u[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/05cbd411-d4f8-4b38-af29-605100d1b716.jsonl\-Users-me-GitHub-project-06/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/05cbd411-d4f8-4b38-af29-605100d1b716.jsonl\05cbd411-d4f8-4b38-af29-605100d1b716.jsonl]8;;\ · msg_011Chev4CwZG4vjCtuAbjXJ6[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/660f4ef1-aba9-47ab-b40c-15a19caf861c/subagents/agent-a5f5457885d004a8a.jsonl\-Users-me-GitHub-project-06/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/660f4ef1-aba9-47ab-b40c-15a19caf861c/subagents/agent-a5f5457885d004a8a.jsonl\660f4ef1-aba9-47ab-b40c-15a19caf861c/subagents/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-06/660f4ef1-aba9-47ab-b40c-15a19caf861c/subagents/agent-a5f5457885d004a8a.jsonl\agent-a5f5457885d004a8a.jsonl]8;;\ · msg_011ChjUSVxqmZgdeNwkyquMs[0m
+[2m    but       [0m[2ma pause is part of the work; the rebuild after it is expected, not
               avoidable by itself[0m
 [2m    but       [0m[2man edited memory file, a changed tool list or a split cache prefix
               also rewrites the cache[0m
@@ -58,32 +58,32 @@
               sub-agent file that pauses for minutes usually waits on a long tool run
 
 [36mℹ long-session[0m                                         [2mlook at it · info · observed · v1[0m
-  ⇒ [1m48 sessions ran over a day, idle time included; only a change of topic inside
+  ⇒ [1m56 sessions ran over a day, idle time included; only a change of topic inside
     one makes a fresh session worth it, and the log does not show topics[0m
 
-    project-04 · a0b84287          [36m████████████████████████[0m[2m[0m   143 h[2m  812 requests[0m
-    project-21 · 3fcd0a54          [36m██████████████████████▋[0m[2m·[0m   135 h[2m  106 requests[0m
-    project-22 · 4c…               [36m████████████████████▊[0m[2m···[0m   124 h[2m  224 requests[0m
+    project-22 · 4c…               [36m████████████████████████[0m[2m[0m   144 h[2m  264 requests[0m
+    project-21 · 3fcd0a54          [36m██████████████████████▌[0m[2m·[0m   135 h[2m  106 requests[0m
+    project-04 · a0b84287          [36m████████████████████▌[0m[2m···[0m   123 h[2m  713 requests[0m
 
-    measured  48 of 216 sessions span more than 24 h (longest 143 h, 812 requests, peak
-              context 274k)
-              [2msessions spanning more than 24 h = 48 sessions of 216 sessions in the
-              period (sample 216 sessions)[0m
-[2m    evidence  -Users-me-GitHub-project-04/a0b84287-176c-4892-ba4d-09b360997a80.jsonl[0m
+    measured  56 of 224 sessions span more than 24 h (longest 144 h, 264 requests, peak
+              context 365k)
+              [2msessions spanning more than 24 h = 56 sessions of 224 sessions in the
+              period (sample 224 sessions)[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-22/4c4ab69d-a79e-47e7-8a27-88c0841712c2.jsonl\-Users-me-GitHub-project-22/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-22/4c4ab69d-a79e-47e7-8a27-88c0841712c2.jsonl\4c4ab69d-a79e-47e7-8a27-88c0841712c2.jsonl]8;;\ · msg_011ChnGrGfvSvmEKkzHZiGmD[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-21/3fcd0a54-f44b-4b28-9e24-376c93cbef26.jsonl\-Users-me-GitHub-project-21/]8;;\[0m
+[2m              ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-21/3fcd0a54-f44b-4b28-9e24-376c93cbef26.jsonl\3fcd0a54-f44b-4b28-9e24-376c93cbef26.jsonl]8;;\ · msg_011Chr7X4mzgLBq9dEWUWNkP[0m
+[2m    evidence  ]8;;file:///Users/me/.claude/projects/-Users-me-GitHub-project-04/a0b84287-176c-4892-ba4d-09b360997a80.jsonl\-Users-me-GitHub-project-04/a0b84287-176c-4892-ba4d-09b360997a80.jsonl]8;;\[0m
 [2m              · msg_011Chn4rDGdobsux4K1a5cgZ[0m
-[2m    evidence  -Users-me-GitHub-project-21/[0m
-[2m              3fcd0a54-f44b-4b28-9e24-376c93cbef26.jsonl · msg_011Chr7X4mzgLBq9dEWUWNkP[0m
-[2m    evidence  -Users-me-GitHub-project-22/[0m
-[2m              4c4ab69d-a79e-47e7-8a27-88c0841712c2.jsonl · msg_011ChnGrGfvSvmEKkzHZiGmD[0m
-[0m[2m    but       [0m[2mwall-clock span includes idle time, nights and weekends[0m
+[2m    but       [0m[2mwall-clock span includes idle time, nights and weekends[0m
 [2m    but       [0m[2ma long session can be one task with a warm cache; many short sessions
               can cost more[0m
     [1mnext[0m      check the span against your work: if the topic changed within the session,
               a new session starts with a smaller context
 
 [2m⊝[0m baseline-load   [2mnot measurable: only 0 clean session starts (5 needed); 0 resumed
-                  or forked, 192 without log start (v1)[0m
-[1;92m✔[0m compact-thrash  [2mnothing to report: 0 of 103 automatic compaction pairs came with
+                  or forked, 197 without log start (v1)[0m
+[1;92m✔[0m compact-thrash  [2mnothing to report: 0 of 107 automatic compaction pairs came with
                   under 100k of context growth (v1)[0m
-[1;92m✔[0m big-context     [2mnothing to report: 57 of 59,485 requests above 500k (0.3 % of
+[1;92m✔[0m big-context     [2mnothing to report: 57 of 58,304 requests above 500k (0.3 % of
                   tokens, below 10 %); largest context 555k (v2)[0m
