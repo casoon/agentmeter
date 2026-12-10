@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **Pages:** the examples and the README demo show the output of 0.4.0: the demo runs `--report overview --probe` on the synthetic sample logs, and the summary and findings examples come from one author's logs with the project names replaced.
+
 ### Fixed
 
 - **CLI:** the evidence lines of a finding link their log file again on a terminal with colour. Since 0.3.1 the link showed up there as text (`^[]8;;file:///…`) and broke the line; the other reports were not affected.

@@ -1,9 +1,69 @@
-[1magentmeter[0m  Claude Code   last 7 days
+[1magentmeter[0m · Claude Code · last 7 days
 
-requests       [1m30,590[0m      sessions   [1m135[0m
-input          [1m7.9 G[0m tokens  cache read [32m98 %[0m
-output         [1m23.0 M[0m tokens
-compactions    [1m30[0m  (auto 30, manual 0)
+[1;96mREAD[0m
+  [1;92m✔[0m logs      4,671 files, 3,654,195 lines from ~/.claude/projects ·
+              version 2.1.170 – 2.1.335
+  [1;92m✔[0m observed  2026-06-14T17:33:36Z – 2026-12-09T18:52:48Z · 386,677 requests in all
+  [1;93m⚠[0m gaps      78 of 179 days between the first and the last request have none, in 6 runs
+              · longest 26 days (2026-07-05 – 2026-07-30). A day without requests can be
+              a pause or missing logs; the logs do not say which.
+  [1;92m✔[0m quality   every line readable
+  [1;93m⚠[0m limit     9 files without usage
+  [1;93m⚠[0m limit     66 usage lines without cache lifetime split (5 min / 1 h)
+  [1;93m⚠[0m limit     unknown entry types: agent-setting (343), artifact-autoreact-ledger (285),
+              artifact-comment-monitor (55), bridge-session (52,983),
+              data-flow-incomplete (78), data-flow-records (136,532), denial-counts
+              (170), derived-from (357), failed (1), fork-context-ref (10), frame-link
+              (1,319), launched (9), pr-link (25,982), result (122), started (129),
+              tools-used (8,996), worktree-state (71)
+  [2m·[0m info      364,009 duplicate lines merged, 0 sub-agent replays dropped
 
-[2mprojects by input[0m
-  chartlet   21 %    kestrel   17 %    web-casoon-dev   13 %
+[1;96mSUMMARY[0m
+  Requests      [1m59,508[0m  (sub-agents 50 %)
+  Sessions      [1m216[0m  in 44 projects
+  Input         [1m10.36 G[0m  cache read 98 % · written 242 M (5 min 125 M · 1 h 117 M)
+                [1;92m███████████████████████▌[0m[2m[0m [2mshare read from cache[0m
+  Output        [1m44.0 M[0m
+  Compactions   194 (auto 194, manual 0, trigger unknown 0) · before: avg 294k, min
+                200k, max 556k
+
+[1;96mDAYS (UTC)[0m
+[2m  Day          Requests     Input  Input                     Cache  Compactions[0m
+  2026-12-02     1,436     251 M  [36m██▍[0m[2m·····················[0m   98 %            1
+  2026-12-03    11,635    1.97 G  [36m██████████████████▊[0m[2m·····[0m   98 %           26
+  2026-12-04    14,363    2.53 G  [36m████████████████████████[0m[2m[0m   98 %           44
+  2026-12-05     9,828    1.71 G  [36m████████████████▏[0m[2m·······[0m   97 %           18
+  2026-12-06     1,150     205 M  [36m██[0m[2m······················[0m   97 %            1
+  2026-12-07     8,741    1.47 G  [36m█████████████▉[0m[2m··········[0m   97 %           40
+  2026-12-08     4,544     932 M  [36m████████▉[0m[2m···············[0m   98 %           25
+  2026-12-09     7,811    1.29 G  [36m████████████▎[0m[2m···········[0m   97 %           39
+
+[1;96mMODELS[0m
+  claude-opus-5-5                29,407  [36m████████████████████████[0m[2m[0m
+  claude-sonnet-5-5              28,544  [36m███████████████████████▎[0m[2m[0m
+  claude-opus-5                   1,451  [36m█▏[0m[2m······················[0m
+  claude-fable-5-2                   64  [36m▏[0m[2m·······················[0m
+  claude-haiku-5-5                   42  [36m▏[0m[2m·······················[0m
+
+[1;96mPROJECTS (top 20 of 44 by input)[0m
+[2m  Project                  Sessions  Requests   Input  Share                       Cache[0m
+  project-01                     19    12,310  2.44 G   24 %  [36m████▌[0m[2m··············[0m   97 %
+  project-02                      7     8,392  1.49 G   14 %  [36m██▊[0m[2m················[0m   98 %
+  project-03                      8     4,518   846 M    8 %  [36m█▌[0m[2m·················[0m   98 %
+  project-04                      9     4,343   717 M    7 %  [36m█▎[0m[2m·················[0m   98 %
+  project-05                     31     4,523   705 M    7 %  [36m█▎[0m[2m·················[0m   98 %
+  project-06                      9     3,128   455 M    4 %  [36m▉[0m[2m··················[0m   98 %
+  project-07                     10     1,909   343 M    3 %  [36m▋[0m[2m··················[0m   98 %
+  project-08                      5     2,000   312 M    3 %  [36m▋[0m[2m··················[0m   98 %
+  project-09                      3     1,425   222 M    2 %  [36m▍[0m[2m··················[0m   98 %
+  project-10                      4     1,458   218 M    2 %  [36m▍[0m[2m··················[0m   98 %
+  project-11                      7     1,304   214 M    2 %  [36m▍[0m[2m··················[0m   97 %
+  project-12                      4       870   185 M    2 %  [36m▍[0m[2m··················[0m   99 %
+  project-13                      5     1,051   177 M    2 %  [36m▍[0m[2m··················[0m   98 %
+  project-14                      7       997   166 M    2 %  [36m▎[0m[2m··················[0m   97 %
+  project-15                      3       951   165 M    2 %  [36m▎[0m[2m··················[0m   97 %
+  project-16                      5       708   125 M    1 %  [36m▎[0m[2m··················[0m   98 %
+  project-17                      3       706   120 M    1 %  [36m▎[0m[2m··················[0m   97 %
+  project-18                      5       824   104 M    1 %  [36m▎[0m[2m··················[0m   98 %
+  project-19                      2       508  97.3 M    1 %  [36m▏[0m[2m··················[0m   98 %
+  project-20                      3       600  94.4 M    1 %  [36m▏[0m[2m··················[0m   98 %
