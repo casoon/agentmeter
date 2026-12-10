@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **Pages:** the examples and the README demo show the output of 0.4.0: the demo runs `--report overview --probe` on the synthetic sample logs, and the summary and findings examples come from one author's logs with the project names replaced.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
