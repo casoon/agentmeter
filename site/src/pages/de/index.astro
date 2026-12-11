@@ -1,0 +1,246 @@
+---
+// German start page. Docs, examples and changelog stay English; this page links to them.
+import {
+  Badge,
+  Badges,
+  BuildOutput,
+  CallToAction,
+  CodeBlock,
+  ElementList,
+  Faq,
+  Figure,
+  Flow,
+  Hero,
+  Install,
+  Quickstart,
+  ReleaseHighlights,
+  Section,
+  StatBand,
+  Terminal,
+  Tradeoffs,
+} from '@casoon/pages-theme/components';
+import Base from '@casoon/pages-theme/layouts/Base.astro';
+import { url } from '@casoon/pages-theme/url';
+import { findingExcerpt, install, latestRelease, probeExcerpt, stats, summary } from '../../start-page';
+
+const alternates = [
+  { lang: 'en' as const, href: url() },
+  { lang: 'de' as const, href: url('de/') },
+];
+
+const usage = `agentmeter                      # Menü der Berichte im Terminal
+agentmeter --report overview    # Summen, Befunde und Projekte in einem
+agentmeter --report waste       # Wiederholungen, Kompaktierungen, Sub-Agents; liest Tool-Aufrufe
+agentmeter --findings --probe   # Regeln, mit /context für den Sitzungsstart
+agentmeter --tool codex --since 7d
+agentmeter --compare 7d         # die letzten 7 Tage neben den 7 davor
+agentmeter --json               # dieselben Daten, ein Eintrag je Quelle`;
+---
+
+<Base
+  lang="de"
+  alternates={alternates}
+  description="Kommandozeilenwerkzeug, das die lokalen Logs von Claude Code und Codex auswertet: Summen und Befunde mit Belegen und Grenzen."
+>
+  <Hero
+    lang="de"
+    title="Verbrauch von Claude Code und Codex, erklärt aus den lokalen Logs."
+    lead="agentmeter liest die Sitzungs-Logs, die beide Agents ohnehin schreiben, und berichtet Summen und Befunde: Kontextgröße, Cache-Neuaufbauten, die Größe eines Sitzungsstarts, Kompaktierungen. Jeder Befund nennt, was gemessen wurde, die Log-Zeilen dahinter, was er nicht beweist, und einen nächsten Schritt."
+  >
+    <Install commands={install} label="Installation" />
+    <Badges>
+      <Badge>MIT</Badge>
+      <Badge>Rust</Badge>
+      <Badge>Nur lesend · kein Netzwerk</Badge>
+      <Badge>macOS · Linux</Badge>
+    </Badges>
+    <Figure slot="output" title="cache-rebuild · lever">
+      <ElementList
+        items={[
+          {
+            term: 'result',
+            body: 'Eine Cache-Lebensdauer von 1 h für das Hauptgespräch hätte 6 Neuaufbauten in Cache-Lesezugriffe verwandelt: netto 964k Input-Token-Äquivalente.',
+          },
+          {
+            term: 'measured',
+            body: '6 von 6 Pausen über 5 min folgte ein Cache-Schreibvorgang von 100k+ (1,2 M Tokens).',
+          },
+          {
+            term: 'evidence',
+            body: '`demo-1.jsonl · msg_demo-1_10`, verlinkt auf die Log-Datei, und zwei weitere.',
+          },
+          {
+            term: 'but',
+            body: 'Eine Pause gehört zur Arbeit; der Neuaufbau danach ist erwartbar und für sich nicht vermeidbar.',
+          },
+          {
+            term: 'next',
+            body: 'In den Beleg-Dateien prüfen, ob die Pausen zur eigenen Arbeit passen.',
+          },
+        ]}
+      />
+    </Figure>
+    <p slot="caption">
+      Ein Befund von <code>agentmeter --findings</code> auf den synthetischen Beispiel-Logs, gekürzt und übersetzt.
+    </p>
+  </Hero>
+
+  <StatBand
+    lang="de"
+    items={[
+      { value: stats.sources, label: 'Quellen: Claude Code und Codex CLI' },
+      { value: stats.rules, label: 'Regeln im dokumentierten Katalog' },
+      { value: stats.reports, label: 'Berichte, jeder beantwortet eine Frage' },
+      { value: stats.requests, label: 'Netzwerkanfragen' },
+    ]}
+  />
+
+  <Flow
+    eyebrow="Ablauf"
+    title="Von den Logs zum Befund"
+    lead="In die Agents wird nichts installiert, und nichts wird verschickt. agentmeter liest, was schon auf der Platte liegt."
+    stages={[
+      {
+        label: 'Logs',
+        artifact: '~/.claude · ~/.codex',
+        title: 'Sitzungs-Logs',
+        body: 'Die JSONL-Dateien, die Claude Code und Codex für jede Sitzung schreiben. Nur lesend.',
+      },
+      {
+        label: 'Adapter',
+        artifact: 'usage fields',
+        title: 'Ein Adapter je Quelle',
+        body: 'Token-Zahlen, Zeitstempel, Modell und Sitzungs-IDs. Nachrichteninhalt nur bei Optionen, die das sagen.',
+      },
+      {
+        label: 'Regeln',
+        artifact: '--findings',
+        title: 'Messwerte mit Grenzen',
+        body: 'Jede Regel meldet einen Wert, ihre Stichprobe, die Beleg-Zeilen und was sie nicht beweist.',
+      },
+      {
+        label: 'Ausgabe',
+        artifact: 'text · JSON · PDF',
+        title: 'Text, JSON oder PDF',
+        body: 'Ein Menü oder Text im Terminal, JSON für Skripte und KI, ein PDF über renderreport.',
+      },
+    ]}
+  />
+
+  <Section
+    width="wide"
+    eyebrow="Befunde"
+    title="Eine Zahl aus den eigenen Logs, und was sie nicht beweist"
+    lead="`--findings` lässt die Regeln über dieselben Daten laufen wie die Summen. Ein Befund ist ein Hebel, etwas zum Ansehen, nichts gefunden oder in dieser Quelle nicht messbar. Unter dem Wert folgen die Messung mit ihrer Stichprobe, Beleg-Zeilen mit Sitzungs- und Nachrichten-IDs (im Terminal auf die Log-Datei verlinkt), `but`-Zeilen mit dem, was die Zahl sonst erklärt, und ein nächster Schritt zum Prüfen. agentmeter ändert selbst nichts."
+    links={[{ label: 'Regelkatalog (englisch)', href: url('docs/reference/findings/') }]}
+  >
+    <Terminal title="agentmeter --findings · echte Logs, gekürzt" dots ansi={findingExcerpt} />
+  </Section>
+
+  <Section
+    width="wide"
+    eyebrow="Sitzungsstart"
+    title="Was eine Sitzung vor der ersten Antwort mitbringt"
+    lead="Die erste Anfrage einer Sitzung enthält schon System-Prompt, Tools, Skills und Anweisungsdateien. `--probe` fragt Claude Code selbst über `/context` in einem leeren Verzeichnis und teilt den mittleren Start auf: die heutige Konfiguration, den festen Rest und was je Sitzung schwankt. Das wird lokal beantwortet, ohne Modellanfrage und ohne Sitzungsdatei, startet aber `claude` mit der Konfiguration dieses Verzeichnisses; deshalb ist es eine Option und nie Standard."
+    links={[{ label: 'baseline-load (englisch)', href: url('docs/reference/findings/') }]}
+  >
+    <Terminal title="agentmeter --findings --probe · synthetische Beispiel-Logs, gekürzt" dots ansi={probeExcerpt} />
+  </Section>
+
+  <Section
+    eyebrow="Berichte"
+    title="Mehrere Auswertungen unter je einer Frage"
+    lead="Im Terminal öffnet `agentmeter` ein Menü dieser Berichte; jeder ist auch ein Flag für Skripte und Pipes."
+    links={[{ label: 'Alle Optionen (englisch)', href: url('docs/') }]}
+  >
+    <ElementList
+      items={[
+        { term: '--report overview', body: 'Summen, Befunde und die Projekte, die den Input treiben.' },
+        { term: '--report changes', body: 'Die letzten 7 Tage neben den 7 davor, mit beiden Werten, Änderung und Nennern. Zeigt Änderungen, nie Ursachen.' },
+        { term: '--report waste', body: 'Wiederholte Tool-Aufrufe, Kompaktierungen und Sub-Agents. Liest Tool-Aufrufe.' },
+        { term: '--report start', body: 'Anweisungsdateien dieses Verzeichnisses und installierte Skills, und ob sie beim Sitzungsstart geladen werden.' },
+        { term: '--report ai', body: 'Die Befunde als kompaktes JSON zum Abarbeiten durch eine KI.' },
+      ]}
+    />
+  </Section>
+
+  <div id="build-output">
+    <BuildOutput
+      lang="de"
+      caption="Zusammenfassung und Projekte mit Zahlen aus den Claude-Code-Logs von sieben Tagen; die Projektnamen sind ersetzt."
+      file="examples/summary.ansi"
+    >
+      <Terminal ansi={summary} />
+    </BuildOutput>
+  </div>
+
+  <Section
+    eyebrow="Datenschutz"
+    title="Standardmäßig Verbrauchsfelder, Inhalt nur auf Anfrage"
+    lead="Die Logs enthalten ganze Gespräche. agentmeter behält den Teil, den es braucht, und sagt, wenn eine Option mehr liest."
+  >
+    <ElementList
+      items={[
+        { term: 'immer', body: 'Token-Zahlen, Zeitstempel, Modell, Sitzungs- und Nachrichten-IDs, das Projektverzeichnis.' },
+        { term: '--tool-calls', body: 'Aufruf-IDs, Dateipfade, ein Fingerabdruck jedes Befehls und die Bytegröße der Ergebnisse. Befehls- oder Ausgabetext wird weder behalten noch ausgegeben.' },
+        { term: '--skills', body: 'Der Skill-Name von `Skill`-Aufrufen und die Kopfzeilen installierter Skills.' },
+        { term: 'nie', body: 'Prompt-, Antwort-, Befehls- oder Ausgabetext; Netzwerkzugriff jeder Art.' },
+      ]}
+    />
+  </Section>
+
+  <Tradeoffs
+    eyebrow="Grenzen"
+    title="Was die Logs nicht sagen können"
+    lead="agentmeter nennt diese Grenzen bei jedem Lauf, statt sie hinter einer Punktzahl zu verstecken."
+    items={[
+      'Abo-Kontingente werden nicht lokal gespeichert; das verbleibende Kontingent ist unbekannt.',
+      'Die Log-Formate sind nicht offiziell und ändern sich mit den Agent-Versionen; jede Quelle meldet die gelesenen Versionen.',
+      'Eine Ursache, die das Log nicht zeigt, bleibt „unknown“, etwa warum ein Cache neu aufgebaut wurde.',
+      'Die Schwellenwerte sind fest und noch nicht an vielen Nutzern kalibriert.',
+      'Claude Code löscht Transkripte standardmäßig nach 30 Tagen; ältere Zeiträume können unvollständig sein.',
+    ]}
+  />
+
+  {latestRelease && <ReleaseHighlights release={latestRelease} lang="de" />}
+
+  <Quickstart
+    lang="de"
+    lead="Installieren, ausführen. Im Terminal öffnet sich ein Menü; mit einem Flag oder in einer Pipe kommt Text."
+    steps={[
+      'Mit <code>cargo install agentmeter</code> installieren oder ein signiertes Binary aus den GitHub-Releases nehmen.',
+      '<code>agentmeter</code> starten und eine Zeile öffnen oder einen Bericht nennen: <code>agentmeter --report overview</code>.',
+      'Mit <code>--tool codex</code>, <code>--since 7d</code> oder <code>--project &lt;name&gt;</code> eingrenzen.',
+    ]}
+  >
+    <CodeBlock code={usage} lang="sh" label="Aufruf" />
+  </Quickstart>
+
+  <Faq
+    lang="de"
+    items={[
+      {
+        q: 'Was unterscheidet das von Werkzeugen wie ccusage?',
+        a: 'Vorhandene Werkzeuge summieren Tokens und Kosten. agentmeter leitet aus denselben Logs Hinweise ab und sagt, wie sicher jeder ist. Claude Code hat eigene /usage-Empfehlungen; agentmeter ergänzt eine Sicht über Sitzungen hinweg und über Claude Code und Codex, und zeigt Datenlücken.',
+      },
+      {
+        q: 'Welche Agents werden unterstützt?',
+        a: 'Claude Code und Codex CLI. Weitere Agents sind später möglich, weil jede Quelle ein eigener Adapter ist.',
+      },
+      {
+        q: 'Ändert agentmeter die Konfiguration?',
+        a: 'Nein. Es liest Logs und für manche Optionen Einstellungen und Anweisungsdateien. Jeder nächste Schritt ist selbst zu prüfen und anzuwenden.',
+      },
+      {
+        q: 'Ist es veröffentlicht?',
+        a: 'Ja, als 0.x: auf crates.io und als signierte Binaries für macOS und Linux in den GitHub-Releases. Ausgabe und JSON können sich zwischen Minor-Versionen noch ändern; der Changelog führt jede Änderung auf.',
+      },
+    ]}
+  />
+
+  <CallToAction
+    title="Regelkatalog und Log-Formate nachlesen."
+    href={url('docs/')}
+    label="Zur Dokumentation (englisch)"
+  />
+</Base>

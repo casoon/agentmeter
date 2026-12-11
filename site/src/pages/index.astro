@@ -1,6 +1,4 @@
 ---
-import { readFile } from 'node:fs/promises';
-import config from 'virtual:casoon-pages/config';
 import {
   Badge,
   Badges,
@@ -21,38 +19,13 @@ import {
   Tradeoffs,
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
-import { parseChangelog } from '@casoon/pages-theme/lib/changelog';
 import { url } from '@casoon/pages-theme/url';
-import findings from '../../../examples/findings.ansi?raw';
-import probe from '../../../examples/probe.ansi?raw';
-import summary from '../../../examples/summary.ansi?raw';
+import { findingExcerpt, install, latestRelease, probeExcerpt, stats, summary } from '../start-page';
 
-// Skip "Unreleased": it has no version to show as "New in v…" yet.
-const latestRelease = config.changelog
-  ? parseChangelog(await readFile(config.changelog, 'utf8')).find(
-      (r) => r.version.toLowerCase() !== 'unreleased'
-    )
-  : undefined;
-
-const plain = (line: string) => line.replace(/\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\/g, '');
-
-/** Lines from the first one matching `from` up to (not including) the first after it matching `to`. */
-function excerpt(source: string, from: RegExp, to: RegExp): string {
-  const lines = source.split('\n');
-  const start = lines.findIndex((line) => from.test(plain(line)));
-  if (start < 0) throw new Error(`excerpt: no line matches ${from}`);
-  const rest = lines.slice(start + 1).findIndex((line) => to.test(plain(line)));
-  if (rest < 0) throw new Error(`excerpt: no line after ${from} matches ${to}`);
-  return lines
-    .slice(start, start + 1 + rest)
-    .join('\n')
-    .trimEnd();
-}
-
-// First finding of the real findings example: header, conclusion and the measured breakdown.
-const findingExcerpt = excerpt(findings, /^[➜ℹ] [a-z-]+ /, /^\s+measured\s/);
-// The --probe split of the session start in the synthetic sample logs.
-const probeExcerpt = excerpt(probe, /^ℹ baseline-load /, /^\s+measured\s/);
+const alternates = [
+  { lang: 'en' as const, href: url() },
+  { lang: 'de' as const, href: url('de/') },
+];
 
 const usage = `agentmeter                      # menu of reports on a terminal
 agentmeter --report overview    # totals, findings and projects in one
@@ -63,12 +36,12 @@ agentmeter --compare 7d         # the last 7 days next to the 7 before
 agentmeter --json               # the same data, one entry per source`;
 ---
 
-<Base>
+<Base lang="en" alternates={alternates}>
   <Hero
     title="Claude Code and Codex usage, explained from local logs."
     lead="agentmeter reads the session logs both agents already write and reports totals and findings: context size, cache rebuilds, the size of a session start, compactions. Each finding names what it measured, the log lines behind it, what it does not prove and a next step."
   >
-    <Install commands={[{ label: 'cargo', command: 'cargo install agentmeter' }]} />
+    <Install commands={install} />
     <Badges>
       <Badge>MIT</Badge>
       <Badge>Rust</Badge>
@@ -108,10 +81,10 @@ agentmeter --json               # the same data, one entry per source`;
 
   <StatBand
     items={[
-      { value: '2', label: 'sources: Claude Code and Codex CLI' },
-      { value: '14', label: 'rules in the documented catalogue' },
-      { value: '5', label: 'reports, each answering one question' },
-      { value: '0', label: 'network requests' },
+      { value: stats.sources, label: 'sources: Claude Code and Codex CLI' },
+      { value: stats.rules, label: 'rules in the documented catalogue' },
+      { value: stats.reports, label: 'reports, each answering one question' },
+      { value: stats.requests, label: 'network requests' },
     ]}
   />
 
