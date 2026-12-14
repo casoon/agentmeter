@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **Claude Code:** log files are read on several threads and applied in file order, so reading many logs takes a fraction of the time; the result is the same as before.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added
