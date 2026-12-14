@@ -5,6 +5,7 @@ use crate::cli::Options;
 use crate::{Source, captures, prices};
 use agentmeter_core::budget::{self, BudgetReport, Config, Input};
 use agentmeter_core::daily::{self, Days};
+use agentmeter_core::economics::{self, EconomicsReport};
 use agentmeter_core::prices::PriceBook;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -101,6 +102,34 @@ pub fn analyse(source: &Source, setup: &Setup, now_ms: i64) -> BudgetReport {
         stored_file: path.map(|p| p.display().to_string()),
         stored_problem: problem,
     })
+}
+
+/// The economics report of one source. The report refuses its own output when it breaks a
+/// promise (components that do not add up, a break-even without range, assumptions or the quota
+/// sentence): that is an error, not a figure.
+pub fn economics(
+    source: &Source,
+    setup: &Setup,
+    options: &Options,
+    now_ms: i64,
+) -> Result<EconomicsReport, String> {
+    let levels: &[u32] = if options.cache_hit.is_empty() {
+        &economics::DEFAULT_HIT_LEVELS
+    } else {
+        &options.cache_hit
+    };
+    let report = economics::report(&economics::Input {
+        tool: source.tool,
+        dataset: &source.dataset,
+        config: &setup.config,
+        book: &setup.book,
+        year: setup.month.0,
+        month: setup.month.1,
+        now_ms,
+        hit_levels: levels,
+    });
+    report.check()?;
+    Ok(report)
 }
 
 /// `--save-daily`: merges the days of every source into its daily file.

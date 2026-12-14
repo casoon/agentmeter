@@ -297,6 +297,19 @@ fn cost_state_is_counted_and_the_last_cumulative_state_per_session_is_used() {
     assert_eq!(cost.by_model["m-a"], 0.5625);
     assert_eq!(cost.by_model["m-b"], 0.0625);
     assert_eq!(cost.usd, 0.625);
+    // The per-model state of the last line per session is kept for the comparison.
+    let states: std::collections::BTreeMap<_, _> = d
+        .tool_states
+        .iter()
+        .map(|s| (s.session.as_str(), s))
+        .collect();
+    assert_eq!(states.len(), 2);
+    assert!(states["sess-cs2"].unknown_model_cost && !states["sess-cs"].unknown_model_cost);
+    let m = &states["sess-cs2"].models["m-a"];
+    assert_eq!(
+        (m.cost_usd, m.input, m.output, m.cache_read),
+        (0.0625, 1, 1, 0)
+    );
     // cost-state lines are no requests and no unknown entry type.
     assert_eq!(d.requests.len(), 4);
     assert!(d.stats.unknown_types.is_empty());

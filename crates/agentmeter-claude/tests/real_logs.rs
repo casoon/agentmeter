@@ -50,3 +50,58 @@ fn real_logs_match_the_acceptance_values() {
         );
     }
 }
+
+/// USD list prices of the models the maintainer's logs hold most, as the maintainer recorded
+/// them (Fable at an assumed 2.5 times Opus); only for this optional check.
+const USD_PRICES: &str = r#"{
+  "schema_version": 1, "retrieved_at": "2026-12-14", "source": "maintainer's recorded list prices",
+  "currency": "USD",
+  "fx": { "from": "USD", "to": "EUR", "rate": 0.92, "date": "2026-12-14", "source": "test value", "kind": "user" },
+  "entries": [
+    { "model": "claude-opus-5-5", "origin": "manual", "quality": "listed", "source": "recorded", "retrieved_at": "2026-12-14", "valid_from": null, "valid_to": null,
+      "rates": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write_5m": 5.0, "cache_write_1h": 8.0 } },
+    { "model": "claude-sonnet-5-5", "origin": "manual", "quality": "listed", "source": "recorded", "retrieved_at": "2026-12-14", "valid_from": null, "valid_to": null,
+      "rates": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write_5m": 2.5, "cache_write_1h": 4.0 } },
+    { "model": "claude-fable-5-1", "origin": "manual", "quality": "assumed", "source": "assumed", "retrieved_at": "2026-12-14", "valid_from": null, "valid_to": null,
+      "rates": { "input": 10.0, "output": 50.0, "cache_read": 0.25, "cache_write_5m": 12.5, "cache_write_1h": 20.0 } }
+  ]
+}"#;
+
+/// Compares the reconstruction with the tool's `cost-state` per session and prints numbers only.
+/// The stage 2 hypothesis (95 % of the compared sessions within 2 %) is reported, not asserted:
+/// the logs hold requests the tool's estimate does not, and the other way round.
+#[test]
+fn real_logs_reconcile_with_the_tools_own_cost_estimate() {
+    if std::env::var_os("AGENTMETER_REAL_LOGS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: set AGENTMETER_REAL_LOGS=1 to run against real logs");
+        return;
+    }
+    let dataset = read(&config_dirs());
+    assert!(dataset.stats.files > 0, "no real logs found");
+    let body = agentmeter_core::price_snapshot::parse_draft(USD_PRICES).unwrap();
+    let book = agentmeter_core::price_snapshot::Snapshot::seal(body, "2026-12-14".to_owned())
+        .unwrap()
+        .book();
+    let r = agentmeter_core::reconcile::run(&dataset, &book);
+    println!(
+        "sessions with cost-state {}, compared {}, within {} % {} ({:?} %), confirmed {:?}",
+        r.sessions_with_tool_state,
+        r.sessions_compared,
+        r.tolerance_pct,
+        r.sessions_within_tolerance,
+        r.share_within_pct,
+        r.confirmed
+    );
+    println!(
+        "token counts agree in {} sessions, {} of them within the cost tolerance; total deviation {:?} %",
+        r.sessions_tokens_agree, r.sessions_tokens_agree_within, r.deviation_pct_total
+    );
+    for c in &r.causes {
+        println!("cause {}: {} sessions", c.cause, c.sessions);
+    }
+    for n in &r.not_comparable {
+        println!("not comparable: {} sessions ({})", n.sessions, n.reason);
+    }
+    assert!(r.available && r.sessions_compared > 0);
+    assert!(r.sessions_within_tolerance <= r.sessions_compared);
+}

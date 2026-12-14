@@ -15,7 +15,7 @@ pub mod skills;
 
 use agentmeter_core::model::{
     AgentLink, AgentRun, CacheMiss, Compaction, Dataset, ReadStats, Request, SessionStart,
-    ToolEstimatedCost,
+    ToolEstimatedCost, ToolModelState, ToolSessionState,
 };
 use agentmeter_core::time::parse_iso_ms;
 use agentmeter_core::toolcalls::{ToolData, ToolEvent, ToolKind, ToolStats, ToolStatus};
@@ -185,7 +185,7 @@ struct Reader {
 
 #[derive(Default)]
 struct CostState {
-    by_model: BTreeMap<String, f64>,
+    by_model: BTreeMap<String, ToolModelState>,
     unknown_model_cost: bool,
 }
 
@@ -355,8 +355,19 @@ impl Reader {
         let state = self.cost_states.entry(session).or_default();
         state.unknown_model_cost |= line.has_unknown_model_cost.unwrap_or(false);
         for (model, usage) in line.model_usage.iter().flatten() {
-            let cost = state.by_model.entry(model.clone()).or_insert(0.0);
-            *cost = cost.max(usage.cost_usd.unwrap_or(0.0));
+            // Cumulative: the largest value of each field is the last state.
+            let at = state.by_model.entry(model.clone()).or_default();
+            at.cost_usd = at.cost_usd.max(usage.cost_usd.unwrap_or(0.0));
+            at.input = at.input.max(usage.input.unwrap_or(0));
+            at.output = at.output.max(usage.output.unwrap_or(0));
+            at.cache_read = at.cache_read.max(usage.cache_read.unwrap_or(0));
+            at.cache_write = at.cache_write.max(usage.cache_creation.unwrap_or(0));
+            let max = |old: Option<u64>, new: Option<u64>| match (old, new) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            at.cache_write_5m = max(at.cache_write_5m, usage.cache_creation_5m);
+            at.cache_write_1h = max(at.cache_write_1h, usage.cache_creation_1h);
         }
     }
 
@@ -755,8 +766,8 @@ impl Reader {
         if !self.cost_states.is_empty() {
             let mut by_model: BTreeMap<String, f64> = BTreeMap::new();
             for state in self.cost_states.values() {
-                for (model, cost) in &state.by_model {
-                    *by_model.entry(model.clone()).or_default() += cost;
+                for (model, at) in &state.by_model {
+                    *by_model.entry(model.clone()).or_default() += at.cost_usd;
                 }
             }
             self.stats.tool_estimated_cost = Some(ToolEstimatedCost {
@@ -787,6 +798,15 @@ impl Reader {
             }
         }
         agent_runs.sort_by(|a, b| (a.end_ms, &a.agent).cmp(&(b.end_ms, &b.agent)));
+        let tool_states = self
+            .cost_states
+            .iter()
+            .map(|(session, state)| ToolSessionState {
+                session: session.clone(),
+                models: state.by_model.clone(),
+                unknown_model_cost: state.unknown_model_cost,
+            })
+            .collect();
         Dataset {
             requests,
             compactions,
@@ -797,6 +817,7 @@ impl Reader {
             agent_runs_unlinked,
             cache_misses: self.cache_misses,
             rate_limits: Vec::new(),
+            tool_states,
             stats: self.stats,
         }
     }

@@ -68,6 +68,9 @@ monthly_api_eur = 100                  # or: monthly_plan_eur = 90
 - `[budget.<tool>]` is optional. Without it the estimate is shown as a list-price equivalent with
   no comparison.
 
+Plan history for `--economics` (`[[plan]]`, `[[plan_extra]]`, with prorating for a change in the
+middle of a month) is described in [Economics](../economics/); `--budget` ignores those tables.
+
 ## What `--budget` shows
 
 For each source: the month, the estimate with its meaning, the estimate as a share of what you

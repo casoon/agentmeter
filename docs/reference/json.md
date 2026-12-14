@@ -44,6 +44,7 @@ list under it names every field of that object. The tests compare these lists wi
 - `skills` — only with `--skills`: installed skills called and not observed in the period, with the size of their entries in the session-start skill list.
 - `retention` — only with `--retention`: how long the agent keeps transcripts (Claude Code `cleanupPeriodDays`) and whether the oldest request is close to it.
 - `budget` — only with `--budget`: the month's usage priced with your own price table, as an estimate (below).
+- `economics` — only with `--economics`: cost per token class, plan history and list-price equivalent, break-even with range, cache what-if, model-switch cost and the reconciliation with the tool's own cost estimate (below).
 - `ai_report` — only with `--ai-report`: the compact diagnosis report for an AI reader (below).
 
 ### `sources[].data_quality`
@@ -1190,3 +1191,424 @@ An object with `schema_version` and `prices_diff`: `a` and `b` (each `snapshot_i
 `identical` and `changes`, one per difference with `entry` (the model, or `model@from..to` for an
 entry with a validity window, or `(snapshot)` for the table's own fields), `field` (e.g.
 `rates.input`; `(entry)` for an entry only one side has), `from` and `to` (`null` when absent).
+
+### Economics
+
+Only with `--economics`; see [Economics](../economics/). Every amount in EUR is an object with `eur`, `kind` and `completeness`; amounts of different kinds are never added. A price that is missing makes a figure a lower bound or `null`, never 0. Each `reading` keeps observation, interpretation and hypothesis apart.
+
+### `sources[].economics`
+
+- `break_even` — subscription against API list prices, with a range and the assumptions.
+- `cache_sensitivity` — the total cost at other cache hit rates, as scenarios.
+- `coverage` — which days the logs hold requests for.
+- `days_in_month` — length of the month in days.
+- `model_switches` — what the first writes after observed model switches cost.
+- `month` — the month, `YYYY-MM` (UTC).
+- `not_determinable` — what cannot be said because the data is not there.
+- `notice` — says what the figures are and are not.
+- `plans` — the plan history you declared and the list-price equivalent of the usage on those days.
+- `prices` — the price snapshot the figures come from.
+- `reconciliation` — the reconstruction against the tool's own `cost-state` (Claude Code), per session.
+- `reconstruction` — the month's tokens priced per token class.
+- `state` — `in_progress` or `complete`.
+
+### `sources[].economics.break_even`
+
+- `active_days` — plan days with at least one request.
+- `assumptions` — the assumptions, as sentences; never empty.
+- `available` — `false` without a declared plan or without priced usage; then `reason` says why, `quota` and `assumptions` are still there.
+- `break_even_active_days` — active days a month at which the equivalent reaches the monthly cost.
+- `break_even_million_tokens` — million tokens a month at which it does.
+- `declared` — what you state you pay for the same days.
+- `effective_monthly` — the declared cost per month implied by the plan days.
+- `equivalent` — the list-price equivalent on plan days, with `low_eur` and `high_eur` over the cache hit rate levels.
+- `equivalent_pct_of_declared` — equivalent as a share of declared.
+- `plan_days` — days of the month with a declared plan.
+- `quota` — always the sentence that the plan's quota is not stored in the logs.
+- `range_basis` — what the low and the high of every figure come from.
+- `reached_within_month` — whether the equivalent reached the declared cost within the month.
+- `reading` — observation, interpretation and hypothesis.
+- `reason` — why not, or `null`.
+
+### `sources[].economics.break_even.break_even_active_days`
+
+- `high` — the highest value over the observed rate and the hit rate levels.
+- `low` — the lowest value over the observed rate and the hit rate levels.
+- `value` — the figure at the observed cache hit rate.
+
+### `sources[].economics.break_even.break_even_million_tokens`
+
+- `high` — the highest value over the observed rate and the hit rate levels.
+- `low` — the lowest value over the observed rate and the hit rate levels.
+- `value` — the figure at the observed cache hit rate.
+
+### `sources[].economics.break_even.declared`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.break_even.effective_monthly`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.break_even.equivalent`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `high_eur` — the highest equivalent.
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `low_eur` — the lowest equivalent.
+
+### `sources[].economics.break_even.equivalent_pct_of_declared`
+
+- `high` — the highest value over the observed rate and the hit rate levels.
+- `low` — the lowest value over the observed rate and the hit rate levels.
+- `value` — the figure at the observed cache hit rate.
+
+### `sources[].economics.break_even.reading`
+
+- `hypothesis` — a statement that can be tested, with `statement`, `test` and `falsified_if`.
+- `interpretation` — what it means and what it does not; for the break-even it carries the quota sentence.
+- `observation` — what the logs show, as a sentence.
+
+### `sources[].economics.break_even.reading.hypothesis`
+
+- `falsified_if` — what would refute it.
+- `statement` — the hypothesis.
+- `test` — how to test it.
+
+### `sources[].economics.cache_sensitivity`
+
+- `assumptions` — the assumptions, as sentences.
+- `available` — `false` without priced usage.
+- `observed` — the reconstruction at the observed hit rate.
+- `observed_hit_rate_pct` — cache reads as a share of the prompt tokens.
+- `prompt_tokens` — fresh input, cache reads and writes together.
+- `reading` — observation, interpretation and hypothesis.
+- `reason` — why not, or `null`.
+- `scenarios` — one per hit rate level (`--cache-hit`, default 50, 70, 90, 95), ascending.
+
+### `sources[].economics.cache_sensitivity.observed`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.cache_sensitivity.reading`
+
+- `hypothesis` — a statement that can be tested, with `statement`, `test` and `falsified_if`.
+- `interpretation` — what it means and what it does not; for the break-even it carries the quota sentence.
+- `observation` — what the logs show, as a sentence.
+
+### `sources[].economics.cache_sensitivity.reading.hypothesis`
+
+- `falsified_if` — what would refute it.
+- `statement` — the hypothesis.
+- `test` — how to test it.
+
+### `sources[].economics.cache_sensitivity.scenarios[]`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `delta_vs_observed_eur` — `eur` minus the observed amount, or `null`.
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `hit_rate_pct` — the hit rate level.
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `read_tokens` — cache reads at this level.
+
+### `sources[].economics.coverage`
+
+- `days_elapsed` — days of the month passed.
+- `days_with_requests` — days with at least one request in the logs.
+- `days_without_requests` — elapsed days without a request; a pause and deleted logs look the same (the daily file is not read).
+
+### `sources[].economics.model_switches`
+
+- `available` — `false` without a priced switch.
+- `observed` — what these writes cost.
+- `pairs` — by model pair, most expensive first.
+- `reading` — observation, interpretation and hypothesis.
+- `reason` — why not, or `null`.
+- `rebuild_min_write_tokens` — the size from which a write counts as a rebuild.
+- `rebuild_sized` — switches with a write of that size.
+- `rebuild_sized_cost` — what the rebuild-sized writes cost.
+- `switches` — model changes inside one log file.
+- `with_cache_write` — switches whose first request afterwards wrote to the cache.
+- `write_tokens` — tokens in the first writes after switches.
+
+### `sources[].economics.model_switches.observed`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.model_switches.pairs[]`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `from` — model before.
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `switches` — count.
+- `to` — model after.
+- `write_tokens` — tokens in the first writes.
+
+### `sources[].economics.model_switches.reading`
+
+- `hypothesis` — a statement that can be tested, with `statement`, `test` and `falsified_if`.
+- `interpretation` — what it means and what it does not; for the break-even it carries the quota sentence.
+- `observation` — what the logs show, as a sentence.
+
+### `sources[].economics.model_switches.reading.hypothesis`
+
+- `falsified_if` — what would refute it.
+- `statement` — the hypothesis.
+- `test` — how to test it.
+
+### `sources[].economics.model_switches.rebuild_sized_cost`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.not_determinable[]`
+
+- `reason` — why it cannot be said.
+- `topic` — what is missing.
+
+### `sources[].economics.plans`
+
+- `available` — `false` without a `[[plan]]` for this tool that covers a day of the month.
+- `days_with_plan` — days of the month a declared plan holds.
+- `days_without_plan` — days without one.
+- `declared` — what you state you pay: plan prices prorated by day plus extras.
+- `extras` — one-off purchases (`[[plan_extra]]`) in the month.
+- `meaning` — what `declared` and `on_plan_days` are, in words.
+- `on_plan_days` — the list-price equivalent of the usage on the days a plan holds.
+- `outside_plan_days` — the reconstruction of the usage on days without a plan.
+- `reason` — why not, or `null`.
+- `segments` — one per plan (or part of a plan) in the month.
+
+### `sources[].economics.plans.declared`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.plans.extras[]`
+
+- `currency` — its currency.
+- `date` — day of the purchase.
+- `declared` — the amount in EUR.
+- `label` — your label.
+- `price` — amount as declared.
+
+### `sources[].economics.plans.extras[].declared`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.plans.on_plan_days`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.plans.outside_plan_days`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.plans.segments[]`
+
+- `currency` — its currency.
+- `days` — days.
+- `declared` — days x monthly price / days of the calendar month (an amount of kind `declared`).
+- `equivalent` — the usage on these days at list prices (an amount of kind `list_price_equivalent`).
+- `equivalent_pct_of_declared` — `equivalent` as a share of `declared`, or `null`.
+- `from` — first day in the month.
+- `fx_rate` — EUR per unit, or `null` for EUR.
+- `monthly_price` — the price you declared per month.
+- `plan` — plan name.
+- `to` — last day in the month.
+
+### `sources[].economics.plans.segments[].declared`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.plans.segments[].equivalent`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### `sources[].economics.prices`
+
+- `age_days` — days since `as_of`.
+- `as_of` — date of the prices.
+- `currency` — currency of the snapshot.
+- `fx` — the exchange rate to EUR, or `null` for EUR.
+- `sha256` — its hash.
+- `snapshot_id` — id of the snapshot.
+- `source` — where the prices come from.
+- `stale` — `true` when older than `stale_after_days`.
+- `stale_after_days` — the limit.
+- `validity_unknown` — `true` when a price names no validity window.
+
+### `sources[].economics.prices.fx`
+
+- `date` — date of the rate.
+- `from` — currency.
+- `kind` — who stated it.
+- `rate` — EUR per unit.
+- `source` — where it comes from.
+- `to` — `EUR`.
+
+### `sources[].economics.reconciliation`
+
+- `available` — `false` when the price table is not in USD (then `reason` says so), the source has no `cost-state`, or none could be compared.
+- `causes` — outliers by cause.
+- `confirmed` — `true` when the share reaches `confirmed_share_pct`, `false` when not, `null` when nothing was compared.
+- `confirmed_share_pct` — 95.
+- `currency` — `USD`.
+- `deviation_pct_total` — reconstruction against the tool, in percent.
+- `label` — always `estimated by the tool`: the tool's own list-price estimate, not a bill and not an agentmeter figure.
+- `not_comparable` — sessions that could not be compared, by reason (`reason`, `sessions`).
+- `outliers` — the ten largest deviations.
+- `reading` — observation, interpretation and hypothesis.
+- `reason` — why not, or `null`.
+- `reconstructed_total` — our reconstruction for the same.
+- `sessions_compared` — sessions compared.
+- `sessions_tokens_agree` — compared sessions whose token counts agree with the tool's within 1 %.
+- `sessions_tokens_agree_within` — of them, those within the cost tolerance.
+- `sessions_with_tool_state` — sessions that have a `cost-state` entry.
+- `sessions_within_tolerance` — compared sessions within the tolerance, for the models both sides hold.
+- `sessions_within_tolerance_full` — of them, those also within it when the tool's cost of models the logs hold no request for is counted.
+- `sessions_without_tool_state` — sessions in the logs with none.
+- `share_within_pct` — `sessions_within_tolerance` as a share of `sessions_compared`.
+- `tolerance_pct` — 2.
+- `tool_only_models_usd` — the tool's cost of models the logs hold no request for (background calls the transcript does not store), not in the comparison.
+- `tool_total` — the tool's cost over the compared sessions, for the models both sides hold.
+
+### `sources[].economics.reconciliation.causes[]`
+
+- `cause` — `tool_price_unknown`, `tool_counts_more_tokens`, `logs_hold_more_tokens`, `fast_or_region`, `prompt_tier` or `price_differs`.
+- `sessions` — outliers with this cause.
+
+### `sources[].economics.reconciliation.outliers[]`
+
+- `cause` — one of the causes above.
+- `deviation_pct` — ours against the tool's, or `null` when the tool's is 0.
+- `models` — the models both sides hold.
+- `reconstructed` — ours for the same.
+- `session` — session id.
+- `tool` — the tool's cost for the models both sides hold.
+- `tool_only_models_usd` — the tool's cost of other models in the session.
+
+### `sources[].economics.reconciliation.outliers[].reconstructed`
+
+- `kind` — `tool_estimated` or `reconstructed`.
+- `usd` — the amount in USD, as the tool and the price book state it.
+
+### `sources[].economics.reconciliation.outliers[].tool`
+
+- `kind` — `tool_estimated` or `reconstructed`.
+- `usd` — the amount in USD, as the tool and the price book state it.
+
+### `sources[].economics.reconciliation.reading`
+
+- `hypothesis` — a statement that can be tested, with `statement`, `test` and `falsified_if`.
+- `interpretation` — what it means and what it does not; for the break-even it carries the quota sentence.
+- `observation` — what the logs show, as a sentence.
+
+### `sources[].economics.reconciliation.reading.hypothesis`
+
+- `falsified_if` — what would refute it.
+- `statement` — the hypothesis.
+- `test` — how to test it.
+
+### `sources[].economics.reconciliation.reconstructed_total`
+
+- `kind` — `tool_estimated` or `reconstructed`.
+- `usd` — the amount in USD, as the tool and the price book state it.
+
+### `sources[].economics.reconciliation.tool_only_models_usd`
+
+- `kind` — `tool_estimated` or `reconstructed`.
+- `usd` — the amount in USD, as the tool and the price book state it.
+
+### `sources[].economics.reconciliation.tool_total`
+
+- `kind` — `tool_estimated` or `reconstructed`.
+- `usd` — the amount in USD, as the tool and the price book state it.
+
+### `sources[].economics.reconstruction`
+
+- `components` — one entry per token class, in this order: fresh, cache read, cache write 5m, cache write 1h, output; their sum is `total` (difference below 1e-6).
+- `models` — per model, the most expensive first, with its own `components`.
+- `requests` — requests in the month.
+- `thinking` — the thinking part of the output.
+- `tokens` — the month's tokens by class.
+- `total` — the total of the components (an amount).
+- `total_tokens` — all tokens together.
+- `unpriced` — usage without a price, each with `model`, `requests` and `reason`; any entry makes `total` a lower bound.
+
+### `sources[].economics.reconstruction.components[]`
+
+- `class` — `fresh`, `cache_read`, `cache_write_5m`, `cache_write_1h` or `output`.
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `share_pct` — share of the total of the amounts, or `null`.
+- `tokens` — tokens of the class.
+- `unpriced_tokens` — tokens of the class without a price.
+
+### `sources[].economics.reconstruction.models[]`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `components` — as above, for this model.
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `model` — model name as the logs write it.
+- `requests` — requests.
+- `total_tokens` — all tokens.
+
+### `sources[].economics.reconstruction.models[].components[]`
+
+- `class` — as above.
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `share_pct` — share of this model's total.
+- `tokens` — tokens.
+- `unpriced_tokens` — tokens without a price.
+
+### `sources[].economics.reconstruction.thinking`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+- `part_of` — `output`: thinking is priced at the output rate and is already in the output component, never added.
+- `requests` — requests in the month.
+- `requests_with_field` — requests that record thinking tokens; the figure is a lower bound when not all do.
+- `tokens` — thinking tokens the logs record.
+
+### `sources[].economics.reconstruction.tokens`
+
+- `cache_read` — cache reads.
+- `cache_write_1h` — cache writes, 1 hour lifetime.
+- `cache_write_5m` — cache writes, 5 minute lifetime.
+- `fresh` — fresh input.
+- `output` — output, thinking included.
+- `requests` — requests.
+
+### `sources[].economics.reconstruction.total`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.

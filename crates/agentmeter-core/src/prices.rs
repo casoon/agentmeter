@@ -184,11 +184,24 @@ pub struct Ratios {
     pub write_1h: f64,
 }
 
+/// The part of a priced amount that each token class contributes, in the currency of the book. A
+/// class without tokens or without a rate contributes 0 here and is named in [`Priced::missing`]
+/// when it has tokens: 0 means "nothing priced", never "free".
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Parts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+}
+
 /// Tokens priced with one entry.
 #[derive(Debug)]
 pub struct Priced {
-    /// In the currency of the book, before any exchange rate.
+    /// In the currency of the book, before any exchange rate; the sum of `parts`.
     pub native: f64,
+    pub parts: Parts,
     /// Token classes that have tokens and no rate.
     pub missing: Vec<&'static str>,
     pub tier: TierUse,
@@ -445,13 +458,19 @@ pub fn price(
     let mut native = 0.0;
     let mut missing = Vec::new();
     let mut any = false;
-    for ((name, count), rate) in counts.into_iter().zip(rates.values()) {
+    let mut amounts = [0.0; 5];
+    for (((name, count), rate), amount) in counts
+        .into_iter()
+        .zip(rates.values())
+        .zip(amounts.iter_mut())
+    {
         if count == 0 {
             continue;
         }
         match rate {
             Some(r) => {
-                native += count as f64 * r * multiplier / 1_000_000.0;
+                *amount = count as f64 * r * multiplier / 1_000_000.0;
+                native += *amount;
                 any = true;
             }
             None => missing.push(name),
@@ -459,6 +478,13 @@ pub fn price(
     }
     Priced {
         native,
+        parts: Parts {
+            input: amounts[0],
+            output: amounts[1],
+            cache_read: amounts[2],
+            cache_write_5m: amounts[3],
+            cache_write_1h: amounts[4],
+        },
         priced_any: any || missing.is_empty(),
         missing,
         tier,

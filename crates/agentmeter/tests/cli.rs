@@ -321,7 +321,17 @@ fn documented_json_fields_equal_the_real_ones() {
     );
     let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(v["schema_version"], 1);
-    let documented = documented_fields();
+    // The economics objects have their own test, with their own fixture.
+    let documented: std::collections::BTreeMap<_, _> = documented_fields()
+        .into_iter()
+        .filter(|(path, _)| !path.starts_with("sources[].economics"))
+        .map(|(path, mut fields)| {
+            if path == "sources[]" {
+                fields.remove("economics");
+            }
+            (path, fields)
+        })
+        .collect();
     assert!(
         documented.len() == 92,
         "the doc lists the objects: {documented:?}"
@@ -2970,5 +2980,623 @@ fn the_main_binary_pulls_in_no_http_or_tls_crate() {
             !names.contains(banned),
             "{banned} is in the dependency tree"
         );
+    }
+}
+
+// ---- economics ----
+
+/// The economics fixture: a USD snapshot with an exchange rate of 0.5 EUR per USD, one session
+/// with two models (and a model switch) and one with a single request, each with a `cost-state`,
+/// and a plan history that changes in the middle of November.
+struct Eco {
+    store: std::path::PathBuf,
+    id: String,
+}
+
+fn eco(name: &str) -> Eco {
+    let store = temp_store(name);
+    let imported = import_json(
+        &store,
+        &fixtures().join("economics/prices.json"),
+        &["--format", "agentmeter"],
+    );
+    let id = imported["snapshot_id"].as_str().unwrap().to_owned();
+    Eco { store, id }
+}
+
+impl Eco {
+    fn run(&self, fixture: &str, extra: &[&str]) -> Output {
+        let config = fixtures().join("economics/agentmeter.toml");
+        let mut args = vec![
+            "--economics",
+            "--month",
+            "2026-11",
+            "--prices",
+            &self.id,
+            "--config",
+            config.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        in_store(&self.store, fixture, &args)
+    }
+
+    fn json(&self, fixture: &str, extra: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--json"];
+        args.extend_from_slice(extra);
+        let out = self.run(fixture, &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["sources"][0]["economics"].clone()
+    }
+}
+
+fn close(value: &serde_json::Value, expected: f64) {
+    let v = value
+        .as_f64()
+        .unwrap_or_else(|| panic!("a number, got {value}"));
+    assert!((v - expected).abs() < 1e-7, "{v} is not {expected}");
+}
+
+fn component<'a>(e: &'a serde_json::Value, class: &str) -> &'a serde_json::Value {
+    e["reconstruction"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["class"] == class)
+        .unwrap()
+}
+
+#[test]
+fn economics_components_add_up_to_the_total_and_match_the_hand_calculation() {
+    let eco = eco("eco-components");
+    let e = eco.json("economics", &[]);
+    let r = &e["reconstruction"];
+    // USD per million tokens (m-eco 4 in, 0.4 read, 5 write 5 min, 8 write 1 h, 20 out; m-eco2
+    // 2, 0.2, 2.5, 4, 10) at 0.5 EUR per USD over the five requests:
+    //   fresh        3,000 x 4 + ... = 0.014 USD -> 0.007 EUR (1000+1000+1000 at 4, 500+500 at 2)
+    //   cache read   100k + 130k at 0.4 + 200k at 0.2 = 0.132 USD -> 0.066 EUR
+    //   write 5 min  20k at 5 + 200k at 2.5 = 0.6 USD -> 0.3 EUR
+    //   write 1 h    10k at 8 = 0.08 USD -> 0.04 EUR
+    //   output       (2000+1000+1000) at 20 + (3000+1000) at 10 = 0.12 USD -> 0.06 EUR
+    close(&component(&e, "fresh")["eur"], 0.007);
+    close(&component(&e, "cache_read")["eur"], 0.066);
+    close(&component(&e, "cache_write_5m")["eur"], 0.3);
+    close(&component(&e, "cache_write_1h")["eur"], 0.04);
+    close(&component(&e, "output")["eur"], 0.06);
+    close(&r["total"]["eur"], 0.473);
+    // The components add up to the total (difference below 1e-6), and to the models' totals.
+    let sum: f64 = r["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["eur"].as_f64().unwrap())
+        .sum();
+    assert!((sum - r["total"]["eur"].as_f64().unwrap()).abs() < 1e-6);
+    let by_model: f64 = r["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["eur"].as_f64().unwrap())
+        .sum();
+    assert!((by_model - sum).abs() < 1e-6);
+    // The same total as `--budget` gives for the same month and prices.
+    let out = in_store(
+        &eco.store,
+        "economics",
+        &[
+            "--budget", "--month", "2026-11", "--prices", &eco.id, "--json",
+        ],
+    );
+    let b: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let budget = b["sources"][0]["budget"]["estimate"]["eur"]
+        .as_f64()
+        .unwrap();
+    assert!((budget - 0.473).abs() < 1e-3, "{budget}");
+    // Shares: the 5 minute writes are 0.3 of 0.473.
+    close(&component(&e, "cache_write_5m")["share_pct"], 63.4249);
+    assert_eq!(r["total"]["kind"], "reconstructed");
+    assert_eq!(r["total"]["completeness"], "exact");
+    // Thinking is part of the output, not added: 500 tokens at 20 and 1,000 at 10 USD per
+    // million = 0.02 USD = 0.01 EUR; three of the five requests record it.
+    let t = &r["thinking"];
+    assert_eq!(
+        (t["part_of"].as_str(), t["requests_with_field"].as_u64()),
+        (Some("output"), Some(3))
+    );
+    close(&t["eur"], 0.01);
+    assert_eq!(t["completeness"], "lower_bound");
+}
+
+#[test]
+fn economics_without_a_price_for_a_model_is_a_lower_bound_never_zero() {
+    let eco = eco("eco-unpriced");
+    let e = eco.json("economics-unpriced", &[]);
+    let r = &e["reconstruction"];
+    // m-eco: 1,000 in at 4 and 1,000 out at 20 = 0.024 USD = 0.012 EUR; m-none has no entry.
+    close(&r["total"]["eur"], 0.012);
+    assert_eq!(r["total"]["completeness"], "lower_bound");
+    close(&component(&e, "fresh")["eur"], 0.002);
+    assert_eq!(component(&e, "fresh")["unpriced_tokens"], 5000);
+    assert_eq!(component(&e, "fresh")["completeness"], "lower_bound");
+    let none = r["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "m-none")
+        .unwrap();
+    assert!(none["eur"].is_null());
+    assert_eq!(none["completeness"], "unknown");
+    assert_eq!(r["unpriced"][0]["model"], "m-none");
+    assert_eq!(r["unpriced"][0]["reason"], "no price");
+    // The plan equivalent and the break-even inherit the gap.
+    assert_eq!(e["plans"]["on_plan_days"]["completeness"], "lower_bound");
+    assert_eq!(e["break_even"]["equivalent"]["completeness"], "lower_bound");
+}
+
+#[test]
+fn economics_plan_history_prorates_a_change_in_the_middle_of_a_month() {
+    let eco = eco("eco-plans");
+    let e = eco.json("economics", &[]);
+    let p = &e["plans"];
+    assert_eq!(p["available"], true);
+    let segments = p["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 2);
+    // November has 30 days: 14 days of the 30 EUR plan (14 x 30 / 30), then 16 days of the 90
+    // EUR plan (16 x 90 / 30).
+    assert_eq!(
+        (
+            segments[0]["plan"].as_str(),
+            segments[0]["from"].as_str(),
+            segments[0]["to"].as_str(),
+            segments[0]["days"].as_u64()
+        ),
+        (
+            Some("small"),
+            Some("2026-11-01"),
+            Some("2026-11-14"),
+            Some(14)
+        )
+    );
+    assert_eq!(
+        (
+            segments[1]["plan"].as_str(),
+            segments[1]["from"].as_str(),
+            segments[1]["to"].as_str(),
+            segments[1]["days"].as_u64()
+        ),
+        (
+            Some("large"),
+            Some("2026-11-15"),
+            Some("2026-11-30"),
+            Some(16)
+        )
+    );
+    close(&segments[0]["declared"]["eur"], 14.0);
+    close(&segments[1]["declared"]["eur"], 48.0);
+    assert_eq!(segments[0]["declared"]["kind"], "declared");
+    // The extra of 20 USD at 0.5 EUR per USD counts on its day: 62 + 10.
+    assert_eq!(p["extras"].as_array().unwrap().len(), 1);
+    close(&p["extras"][0]["declared"]["eur"], 10.0);
+    close(&p["declared"]["eur"], 72.0);
+    // The usage of the first plan's days (two requests on 11-10) is worth 0.17 EUR at list
+    // prices (0.264 + 0.076 USD x 0.5), the second plan's (11-20 and 11-25) 0.303 EUR
+    // (0.531 + 0.051 + 0.024 USD x 0.5).
+    close(&segments[0]["equivalent"]["eur"], 0.17);
+    close(&segments[1]["equivalent"]["eur"], 0.303);
+    assert_eq!(segments[0]["equivalent"]["kind"], "list_price_equivalent");
+    close(&p["on_plan_days"]["eur"], 0.473);
+    assert_eq!(p["on_plan_days"]["kind"], "list_price_equivalent");
+    assert_eq!(p["days_with_plan"], 30);
+    assert_eq!(p["days_without_plan"], 0);
+    // The equivalent never mixes with what was declared: they are separate amounts of their own
+    // kinds, and nothing sums them.
+    assert_ne!(p["declared"]["kind"], p["on_plan_days"]["kind"]);
+}
+
+/// Every object of the output that holds an amount in EUR says what kind it is and how complete.
+fn every_amount_has_a_kind(value: &serde_json::Value, path: &str, found: &mut u64) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let has_amount = map.keys().any(|k| k == "eur" || k.ends_with("_eur"));
+            if has_amount {
+                *found += 1;
+                assert!(
+                    map.contains_key("kind"),
+                    "{path} has an amount without a kind"
+                );
+                assert!(
+                    map.contains_key("completeness"),
+                    "{path} has an amount without completeness"
+                );
+                if map["eur"].is_null() && map.contains_key("eur") {
+                    assert_eq!(map["completeness"], "unknown", "{path}");
+                }
+            }
+            for (k, v) in map {
+                every_amount_has_a_kind(v, &format!("{path}.{k}"), found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (i, v) in items.iter().enumerate() {
+                every_amount_has_a_kind(v, &format!("{path}[{i}]"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn every_economics_amount_carries_its_kind_and_completeness() {
+    let eco = eco("eco-kinds");
+    for fixture in ["economics", "economics-unpriced"] {
+        let e = eco.json(fixture, &[]);
+        let mut found = 0;
+        every_amount_has_a_kind(&e, "economics", &mut found);
+        assert!(found > 20, "{fixture}: {found} amounts checked");
+        let kinds: std::collections::BTreeSet<&str> = [
+            e["reconstruction"]["total"]["kind"].as_str().unwrap(),
+            e["cache_sensitivity"]["scenarios"][0]["kind"]
+                .as_str()
+                .unwrap(),
+            e["plans"]["declared"]["kind"].as_str().unwrap(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            kinds.len(),
+            3,
+            "reconstructed, scenario and declared stay apart"
+        );
+    }
+}
+
+#[test]
+fn economics_break_even_always_has_a_range_assumptions_and_the_quota_sentence() {
+    let eco = eco("eco-breakeven");
+    let sentence = agentmeter_core::economics::QUOTA_NOT_LOCAL;
+    let e = eco.json("economics", &[]);
+    let b = &e["break_even"];
+    assert_eq!(b["available"], true);
+    assert_eq!(b["quota"], sentence);
+    assert!(!b["assumptions"].as_array().unwrap().is_empty());
+    assert!(
+        b["range_basis"]
+            .as_str()
+            .unwrap()
+            .contains("cache hit rate")
+    );
+    // The range: at the observed hit rate 0.473 EUR; at 50 % 0.7425 EUR (the dearest level),
+    // at 95 % the cheapest. The observed value is inside it.
+    close(&b["equivalent"]["eur"], 0.473);
+    let (low, high) = (
+        b["equivalent"]["low_eur"].as_f64().unwrap(),
+        b["equivalent"]["high_eur"].as_f64().unwrap(),
+    );
+    assert!(low < 0.473 && 0.473 < high, "{low} .. {high}");
+    // 50 % hit rate: 0.74253775 EUR (see the cache what-if test for the arithmetic).
+    close(&b["equivalent"]["high_eur"], 0.742_537_75);
+    // 3 active days of 30 plan days; the plan days imply 62 EUR a month (62 / 30 x 30). At
+    // 0.473 EUR over three active days, 62 / (0.473 / 3) = 393.2 active days a month; the
+    // tokens (672,000) give 62 / (0.473 / 0.672) = 88.08 million tokens a month.
+    assert_eq!(b["active_days"], 3);
+    assert_eq!(b["plan_days"], 30);
+    close(&b["effective_monthly"]["eur"], 62.0);
+    close(&b["break_even_active_days"]["value"], 62.0 * 3.0 / 0.473);
+    close(
+        &b["break_even_million_tokens"]["value"],
+        62.0 * 0.672 / 0.473,
+    );
+    assert!(
+        b["break_even_active_days"]["low"].as_f64().unwrap()
+            < b["break_even_active_days"]["high"].as_f64().unwrap()
+    );
+    assert_eq!(b["reached_within_month"], false);
+    // 0.473 of the declared 72 EUR (plan prices and the extra).
+    assert!(
+        (b["equivalent_pct_of_declared"]["value"].as_f64().unwrap() - 0.473 / 72.0 * 100.0).abs()
+            < 1e-4
+    );
+    // Observation, interpretation and hypothesis are separate and a hypothesis can be refuted.
+    let reading = &b["reading"];
+    assert!(
+        reading["observation"]
+            .as_str()
+            .unwrap()
+            .contains("30 plan days")
+    );
+    assert!(
+        reading["interpretation"]
+            .as_str()
+            .unwrap()
+            .contains(sentence)
+    );
+    assert!(reading["hypothesis"]["falsified_if"].is_string());
+
+    // The text always carries the sentence, the assumptions and the range.
+    let text = String::from_utf8(eco.run("economics", &[]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        sentence,
+        "range basis",
+        "Each day costs the monthly price",
+        "Break-even, subscription against API list prices",
+    ] {
+        assert!(flat.contains(part), "{part} in the break-even text");
+    }
+
+    // Without a declared plan there is no break-even, and still the sentence and the
+    // assumptions: no figure, but no unqualified silence either.
+    let other = in_store(
+        &eco.store,
+        "economics",
+        &[
+            "--economics",
+            "--month",
+            "2026-08",
+            "--prices",
+            &eco.id,
+            "--config",
+            fixtures()
+                .join("economics/agentmeter.toml")
+                .to_str()
+                .unwrap(),
+            "--json",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&other.stdout).unwrap();
+    let b = &v["sources"][0]["economics"]["break_even"];
+    assert_eq!(b["available"], false);
+    assert!(b["reason"].as_str().unwrap().contains("no [[plan]]"));
+    assert_eq!(b["quota"], sentence);
+    assert!(!b["assumptions"].as_array().unwrap().is_empty());
+    assert!(b["equivalent"].is_null());
+}
+
+#[test]
+fn economics_cache_what_if_matches_the_hand_calculation_and_is_a_scenario() {
+    let eco = eco("eco-sensitivity");
+    let e = eco.json("economics", &["--cache-hit", "90,50"]);
+    let c = &e["cache_sensitivity"];
+    assert_eq!(c["available"], true);
+    // 430,000 of the 664,000 prompt tokens were read from the cache.
+    assert_eq!(c["prompt_tokens"], 664_000);
+    close(&c["observed_hit_rate_pct"], 64.759);
+    close(&c["observed"]["eur"], 0.473);
+    // The levels are sorted and each row is a scenario.
+    let rows = c["scenarios"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["hit_rate_pct"], 50);
+    assert_eq!(rows[1]["hit_rate_pct"], 90);
+    assert!(rows.iter().all(|r| r["kind"] == "scenario"));
+    // 90 %: per day and model cell the prompt keeps its size, 90 % of it is read and the rest
+    // is split as it was observed (rounding to the largest class):
+    //   11-10 m-eco  262,000 prompt -> read 235,800; fresh 1,637, 5 min 16,376, 1 h 8,187
+    //                = 0.308244 USD with 3,000 output
+    //   11-20 m-eco2 401,000 prompt -> read 360,900; fresh 199, 5 min 39,901
+    //                = 0.2123305 USD with 4,000 output
+    //   11-25 m-eco  1,000 prompt -> read 900, fresh 100 = 0.02076 USD with 1,000 output
+    // 0.5413345 USD = 0.27066725 EUR.
+    close(&rows[1]["eur"], 0.270_667_25);
+    close(&rows[1]["delta_vs_observed_eur"], 0.270_667_25 - 0.473);
+    assert!(
+        rows[0]["eur"].as_f64().unwrap() > 0.473,
+        "a lower hit rate costs more"
+    );
+    // The assumptions are named and the reading keeps observation and interpretation apart.
+    assert!(c["assumptions"].as_array().unwrap().len() >= 3);
+    assert!(
+        c["reading"]["interpretation"]
+            .as_str()
+            .unwrap()
+            .contains("not predictions")
+    );
+    // The default levels apply without the option.
+    let d = eco.json("economics", &[]);
+    let levels: Vec<u64> = d["cache_sensitivity"]["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["hit_rate_pct"].as_u64().unwrap())
+        .collect();
+    assert_eq!(levels, [50, 70, 90, 95]);
+}
+
+#[test]
+fn economics_model_switches_price_the_first_writes_after_each_switch() {
+    let eco = eco("eco-switches");
+    let e = eco.json("economics", &[]);
+    let m = &e["model_switches"];
+    // One switch, m-eco to m-eco2 at the third request: it writes 200,000 tokens for 5 minutes at
+    // 2.5 USD per million = 0.5 USD = 0.25 EUR, and that is rebuild-sized (100,000 or more).
+    assert_eq!(
+        (
+            m["switches"].as_u64(),
+            m["with_cache_write"].as_u64(),
+            m["rebuild_sized"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    close(&m["observed"]["eur"], 0.25);
+    close(&m["rebuild_sized_cost"]["eur"], 0.25);
+    assert_eq!(m["write_tokens"], 200_000);
+    assert_eq!(m["pairs"][0]["from"], "m-eco");
+    assert_eq!(m["pairs"][0]["to"], "m-eco2");
+    assert!(
+        m["reading"]["interpretation"]
+            .as_str()
+            .unwrap()
+            .contains("not the value of the switch")
+    );
+}
+
+#[test]
+fn economics_compares_each_session_with_the_tools_own_estimate_and_names_the_causes() {
+    let eco = eco("eco-reconcile");
+    let e = eco.json("economics", &[]);
+    let r = &e["reconciliation"];
+    assert_eq!(r["available"], true);
+    assert_eq!(r["label"], "estimated by the tool");
+    // sess-eco: ours 0.34 + 0.582 = 0.922 USD against the tool's 0.3434 + 0.58782 = 0.93122
+    // (-0.99 %), within 2 %. sess-off: ours 0.024 against 0.036 (-33.33 %): the tokens agree, so
+    // the price differs.
+    assert_eq!(
+        (
+            r["sessions_with_tool_state"].as_u64(),
+            r["sessions_compared"].as_u64(),
+            r["sessions_within_tolerance"].as_u64()
+        ),
+        (Some(2), Some(2), Some(1))
+    );
+    close(&r["share_within_pct"], 50.0);
+    assert_eq!(r["confirmed"], false);
+    assert_eq!(
+        (
+            r["sessions_tokens_agree"].as_u64(),
+            r["sessions_tokens_agree_within"].as_u64()
+        ),
+        (Some(2), Some(1))
+    );
+    assert_eq!(r["outliers"].as_array().unwrap().len(), 1);
+    let o = &r["outliers"][0];
+    assert_eq!(o["session"], "sess-off");
+    assert_eq!(o["cause"], "price_differs");
+    assert_eq!(o["tool"]["kind"], "tool_estimated");
+    assert_eq!(o["reconstructed"]["kind"], "reconstructed");
+    close(&o["tool"]["usd"], 0.036);
+    close(&o["reconstructed"]["usd"], 0.024);
+    close(&o["deviation_pct"], -33.33);
+    assert_eq!(r["causes"][0]["cause"], "price_differs");
+    // The tool's figure never enters a figure of ours.
+    close(&r["tool_total"]["usd"], 0.93122 + 0.036);
+    assert_eq!(r["tool_total"]["kind"], "tool_estimated");
+    // The hypothesis is stated with what would refute it.
+    assert!(
+        r["reading"]["hypothesis"]["falsified_if"]
+            .as_str()
+            .unwrap()
+            .contains("5 %")
+    );
+
+    // A price table in EUR cannot be compared with the tool's USD, and says so.
+    let out = in_store(
+        &eco.store,
+        "economics",
+        &[
+            "--economics",
+            "--month",
+            "2026-11",
+            "--config",
+            fixtures().join("budget/agentmeter.toml").to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let r = &v["sources"][0]["economics"]["reconciliation"];
+    assert_eq!(r["available"], false);
+    assert!(r["reason"].as_str().unwrap().contains("in EUR"));
+    let nd: Vec<&str> = v["sources"][0]["economics"]["not_determinable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["topic"].as_str().unwrap())
+        .collect();
+    assert!(nd.contains(&"comparison with the tool's own cost") && nd.contains(&"plan quota"));
+}
+
+#[test]
+fn economics_is_reproducible_and_the_not_determinable_list_names_what_is_missing() {
+    let a = eco("eco-repro-a");
+    let b = eco("eco-repro-b");
+    assert_eq!(a.id, b.id);
+    let first = a.run("economics", &["--json"]);
+    let second = b.run("economics", &["--json"]);
+    assert!(first.status.success());
+    assert_eq!(
+        first.stdout, second.stdout,
+        "same logs and snapshot, same JSON"
+    );
+    let e = a.json("economics", &[]);
+    let topics: Vec<&str> = e["not_determinable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["topic"].as_str().unwrap())
+        .collect();
+    for topic in [
+        "plan quota",
+        "what you paid",
+        "discounts and contracts",
+        "access type",
+        "thinking tokens",
+    ] {
+        assert!(topics.contains(&topic), "{topic} in {topics:?}");
+    }
+    assert_eq!(e["prices"]["snapshot_id"], a.id.as_str());
+}
+
+#[test]
+fn economics_needs_its_own_kind_of_call() {
+    let eco = eco("eco-calls");
+    for args in [
+        &["--economics", "--since", "7d"][..],
+        &["--economics", "--project", "x"],
+        &["--cache-hit", "50"],
+        &["--economics", "--cache-hit", "150"],
+        &["--economics", "--cache-hit", "a"],
+        &["--economics", "--save-daily"],
+    ] {
+        let out = in_store(&eco.store, "economics", args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    // A bad plan file names the problem.
+    let dir = temp_store("eco-bad");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bad.toml");
+    std::fs::write(
+        &file,
+        "[[plan]]\ntool = \"claude\"\nmonthly_price = 10\nfrom = 2026-01-01\n[[plan]]\ntool = \"claude\"\nmonthly_price = 20\nfrom = 2026-02-01\n",
+    )
+    .unwrap();
+    let out = in_store(
+        &eco.store,
+        "economics",
+        &[
+            "--economics",
+            "--prices",
+            &eco.id,
+            "--config",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("overlap"));
+}
+
+#[test]
+fn documented_economics_fields_equal_the_real_ones() {
+    let eco = eco("eco-doc");
+    let out = eco.run("economics", &["--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let documented: std::collections::BTreeMap<_, _> = documented_fields()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("sources[].economics"))
+        .collect();
+    assert_eq!(
+        documented.len(),
+        51,
+        "the doc lists the economics objects: {:?}",
+        documented.keys()
+    );
+    for (path, fields) in &documented {
+        let Some(object) = object_at(&v, path) else {
+            panic!("documented path {path} is not in the output");
+        };
+        let actual: std::collections::BTreeSet<String> =
+            object.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(&actual, fields, "fields of {path}");
     }
 }

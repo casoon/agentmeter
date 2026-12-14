@@ -925,6 +925,7 @@ impl Reader {
             agent_runs_unlinked: 0,
             cache_misses: Default::default(),
             rate_limits: self.rate_limits,
+            tool_states: Vec::new(),
             stats: self.stats,
         }
     }

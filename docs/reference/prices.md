@@ -161,3 +161,5 @@ The table keeps working as before and needs no migration. Its entries are `manua
 EUR per million tokens, with no validity window, and show up in the report with those labels. Use a
 snapshot when you want the source, the hash and the dates of the prices in a report; the toml
 table has none of these beyond `as_of` and `source`.
+
+`--economics` uses the same snapshots and price table, see [Economics](../economics/).

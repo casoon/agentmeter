@@ -125,6 +125,7 @@ agentmeter --compaction-causes  # compactions by project, model, session; hints 
 agentmeter --compaction-settings # also compare today's autoCompactWindow with them (reads settings files)
 agentmeter --retention         # also read cleanupPeriodDays and compare it with the oldest request (see below)
 agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
+agentmeter --economics         # cost per token class, plan history, break-even range, cache what-if (see below)
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
 agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
@@ -275,6 +276,20 @@ Claude Code deletes old transcripts, which would shrink a month that began befor
 `--save-daily` writes the token counts per UTC day, model, speed, region and prompt-size range
 (numbers only: no project, session or text) to `<data dir>/daily/<tool>.json`, merged per day; only it writes, `--budget` reads and says
 how many days came from the file.
+
+## Economics: `--economics`
+
+`--economics` reads the logs of one month (`--month`) and prices every request with your price table
+or a snapshot. It shows the cost per token class with its share (the sum is the total; thinking is
+a part of the output), your plan history from `[[plan]]` tables in `agentmeter.toml` (a plan change
+in the middle of a month is prorated by day) with the **API list-price equivalent** of the usage
+next to what you declared you pay, a break-even of subscription against list prices with a range
+and its assumptions, the total at other cache hit rates (`--cache-hit 50,90`, scenarios), the
+cost of the cache writes after model switches, and a per-session check against Claude Code's own
+cost estimate (`cost-state`, shown as "estimated by the tool"). Every amount says whether it is
+reconstructed, a list-price equivalent, declared or a scenario, and how complete it is; a missing
+price is never 0. A subscription's quota is not stored locally, and every break-even output says
+so. No network, no scores, no recommendations. Details: [docs/reference/economics.md](docs/reference/economics.md).
 
 ## Before and after a change: `--changed-on <date>`
 

@@ -80,6 +80,32 @@ impl ToolEstimatedCost {
     pub const LABEL: &'static str = "estimated by the tool";
 }
 
+/// The tool's last `cost-state` figures of one model in one session (cumulative, so the largest
+/// value of each field is the last state). Tokens as the tool counts them, cost in USD at the
+/// tool's own list prices.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct ToolModelState {
+    pub cost_usd: f64,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    /// All cache writes; `cache_write_5m` and `cache_write_1h` are set only by tool versions
+    /// that split them.
+    pub cache_write: u64,
+    pub cache_write_5m: Option<u64>,
+    pub cache_write_1h: Option<u64>,
+}
+
+/// What the tool's own `cost-state` says about one session, by the log's model name. Used only to
+/// compare agentmeter's reconstruction with it.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct ToolSessionState {
+    pub session: String,
+    pub models: BTreeMap<String, ToolModelState>,
+    /// `hasUnknownModelCost`: the tool itself had no price for a model of the session.
+    pub unknown_model_cost: bool,
+}
+
 /// What reading the logs saw, including what could not be used. Nothing is dropped silently.
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct ReadStats {
@@ -289,6 +315,8 @@ pub struct Dataset {
     pub cache_misses: BTreeMap<String, CacheMiss>,
     /// Rate-limit readings (Codex); consecutive identical readings of one file are kept once.
     pub rate_limits: Vec<RateLimitSample>,
+    /// The tool's own cost state per session (Claude Code `cost-state`), sorted by session.
+    pub tool_states: Vec<ToolSessionState>,
     pub stats: ReadStats,
 }
 

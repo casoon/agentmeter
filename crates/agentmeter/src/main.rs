@@ -91,6 +91,8 @@ pub struct Analysis {
     pub retention: Option<agentmeter_core::gaps::Retention>,
     /// What `--budget` estimated.
     pub budget: Option<agentmeter_core::budget::BudgetReport>,
+    /// What `--economics` reconstructed.
+    pub economics: Option<agentmeter_core::economics::EconomicsReport>,
     /// What `--ai-report` condensed from the analyses above.
     pub ai_report: Option<agentmeter_core::ai_report::AiReport>,
 }
@@ -204,6 +206,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         probe,
         instructions: None,
         budget: None,
+        economics: None,
         ai_report: None,
         compare: options.compare.map(|days| {
             let (earlier, later) = agentmeter_core::compare::windows_before(now_ms, days);
@@ -377,11 +380,16 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return ExitCode::from(2);
     }
     // The price table is read first: a wrong one should not cost a read of all logs.
-    let budget_setup = if options.budget {
+    let budget_setup = if options.budget || options.economics {
         match budget::setup(options, now_ms) {
             Ok(setup) => Some(setup),
             Err(e) => {
-                eprintln!("agentmeter: --budget: {e}");
+                let flag = if options.economics {
+                    "--economics"
+                } else {
+                    "--budget"
+                };
+                eprintln!("agentmeter: {flag}: {e}");
                 return ExitCode::from(2);
             }
         }
@@ -434,7 +442,7 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     let period = period_label(options.since, now_ms);
 
     let since_ms = options.since.map(|s| s.start_ms(now_ms));
-    let analyses: Vec<Analysis> = sources
+    let mut analyses: Vec<Analysis> = sources
         .iter_mut()
         .map(|s| {
             // The project filter applies before the analysis and before the probe chooses its
@@ -450,10 +458,29 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
             let mut analysis = analyse_all(s, options, now_ms, probe, instructions_dir, &period);
             analysis.budget = budget_setup
                 .as_ref()
+                .filter(|_| options.budget)
                 .map(|setup| budget::analyse(s, setup, now_ms));
             analysis
         })
         .collect();
+    let mut economics = Vec::new();
+    for s in &sources {
+        economics.push(match &budget_setup {
+            Some(setup) if options.economics => {
+                match budget::economics(s, setup, options, now_ms) {
+                    Ok(report) => Some(report),
+                    Err(e) => {
+                        eprintln!("agentmeter: --economics: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            _ => None,
+        });
+    }
+    for (a, e) in analyses.iter_mut().zip(economics) {
+        a.economics = e;
+    }
     if let Some(name) = &options.project
         && instructions_dir.is_none()
         && sources.iter().all(|s| s.dataset.requests.is_empty())
@@ -540,6 +567,7 @@ pub fn report<'a>(
         before_after: a.before_after.as_ref(),
         retention: a.retention.as_ref(),
         budget: a.budget.as_ref(),
+        economics: a.economics.as_ref(),
         ai_report: a.ai_report.as_ref(),
     }
 }
@@ -563,6 +591,7 @@ fn ai_report(
         (options.changed_on.is_some(), "before_after"),
         (options.retention, "retention"),
         (options.budget, "budget"),
+        (options.economics, "economics"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

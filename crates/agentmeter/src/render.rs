@@ -108,6 +108,7 @@ pub struct Report<'a> {
     pub before_after: Option<&'a agentmeter_core::before_after::BeforeAfter>,
     pub retention: Option<&'a agentmeter_core::gaps::Retention>,
     pub budget: Option<&'a agentmeter_core::budget::BudgetReport>,
+    pub economics: Option<&'a agentmeter_core::economics::EconomicsReport>,
     pub ai_report: Option<&'a agentmeter_core::ai_report::AiReport>,
 }
 
@@ -234,6 +235,9 @@ pub fn text(report: &Report, style: Style) -> String {
     if let Some(b) = report.budget {
         out += &budget_text(b, style);
     }
+    if let Some(e) = report.economics {
+        out += &economics_text(e, style);
+    }
     if let Some(c) = report.compare {
         out += &compare_text(c, style);
     }
@@ -322,6 +326,479 @@ fn eur(value: f64) -> String {
     }
     let cents = (value * 100.0).round() as u64;
     format!("€{}.{:02}", count(cents / 100), cents % 100)
+}
+
+/// An amount as text: `at least` for a lower bound, `unknown` without a figure, and always what
+/// kind it is.
+fn amount_text(a: &agentmeter_core::economics::Amount) -> String {
+    let kind = a.kind.replace('_', " ");
+    match (a.eur, a.completeness) {
+        (Some(v), "lower_bound") => format!("at least {} [{kind}]", eur(v)),
+        (Some(v), _) => format!("{} [{kind}]", eur(v)),
+        (None, _) => format!("unknown [{kind}]"),
+    }
+}
+
+fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style) -> String {
+    use agentmeter_core::economics::Reading;
+    let mut out = heading(style, "ECONOMICS");
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
+    let reading = |out: &mut String, r: &Reading| {
+        *out += &row("observed", &r.observation);
+        *out += &row("interpreted", &r.interpretation);
+        if let Some(h) = &r.hypothesis {
+            *out += &row("hypothesis", &h.statement);
+            *out += &row("test", &h.test);
+            *out += &row("refuted if", &h.falsified_if);
+        }
+    };
+    let state = match e.state {
+        "complete" => "complete".to_owned(),
+        _ => format!(
+            "in progress, {} of {} days",
+            e.coverage.days_elapsed, e.days_in_month
+        ),
+    };
+    out += &row("month", &format!("{} (UTC) · {state}", e.month));
+    out += &row("note", e.notice);
+    let p = &e.prices;
+    out += &row(
+        "prices",
+        &format!(
+            "{} as of {} ({} days old) · source: {}{}",
+            p.snapshot_id
+                .as_ref()
+                .map_or("table".to_owned(), |id| format!("snapshot {id}")),
+            p.as_of,
+            p.age_days,
+            p.source,
+            if p.stale {
+                format!(
+                    " · CHECK: a price is more than {} days old or dated in the future",
+                    p.stale_after_days
+                )
+            } else {
+                String::new()
+            }
+        ),
+    );
+    if let Some(sha) = &p.sha256 {
+        out += &row("sha256", sha);
+    }
+    if p.validity_unknown {
+        out += &row(
+            "validity",
+            "a price names no validity window: it is the price of the day it was read, not necessarily of the day of use",
+        );
+    }
+
+    // Cost components.
+    let r = &e.reconstruction;
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Cost components")
+    );
+    out += &row(
+        "total",
+        &format!(
+            "{} · {} requests · {} tokens",
+            amount_text(&r.total),
+            count(r.requests),
+            tokens(r.total_tokens)
+        ),
+    );
+    for c in &r.components {
+        let share = c
+            .share_pct
+            .map_or(String::new(), |s| format!(" · {s:.1} %"));
+        let missing = if c.unpriced_tokens > 0 {
+            format!(" · {} tokens without a price", tokens(c.unpriced_tokens))
+        } else {
+            String::new()
+        };
+        out += &row(
+            &c.class.replace('_', " "),
+            &format!(
+                "{} · {} tokens{share}{missing}",
+                amount_text(&c.amount),
+                tokens(c.tokens)
+            ),
+        );
+    }
+    let t = &r.thinking;
+    out += &row(
+        "thinking",
+        &format!(
+            "{} · {} tokens, part of the output, not added; {} of {} requests record it",
+            amount_text(&t.amount),
+            tokens(t.tokens),
+            count(t.requests_with_field),
+            count(t.requests)
+        ),
+    );
+    for u in &r.unpriced {
+        out += &row(
+            "unpriced",
+            &format!(
+                "{} · {} requests · {}",
+                u.model,
+                count(u.requests),
+                u.reason
+            ),
+        );
+    }
+    for m in r.models.iter().take(6) {
+        let parts: Vec<String> = m
+            .components
+            .iter()
+            .filter(|c| c.tokens > 0)
+            .map(|c| {
+                format!(
+                    "{} {}",
+                    c.class.replace('_', " "),
+                    c.amount.eur.map_or("unknown".to_owned(), eur)
+                )
+            })
+            .collect();
+        out += &wrap(
+            style,
+            &format!(
+                "{} · {} requests · {}",
+                m.amount.eur.map_or("unknown".to_owned(), eur),
+                count(m.requests),
+                parts.join(", ")
+            ),
+            &format!("    {:<28} ", clip(&m.model, 28)),
+            &" ".repeat(34),
+            33,
+        );
+    }
+
+    // Plan history.
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Plan history and list-price equivalent")
+    );
+    let pl = &e.plans;
+    out += &row("meaning", pl.meaning);
+    if !pl.available {
+        out += &row("plan", pl.reason.as_deref().unwrap_or("none declared"));
+    } else {
+        out += &row(
+            "days",
+            &format!(
+                "{} with a declared plan, {} without",
+                pl.days_with_plan, pl.days_without_plan
+            ),
+        );
+        for s in &pl.segments {
+            out += &wrap(
+                style,
+                &format!(
+                    "{} to {} · {} days · {} {} a month · declared {} · list-price equivalent {}{}",
+                    s.from,
+                    s.to,
+                    s.days,
+                    s.monthly_price,
+                    s.currency,
+                    amount_text(&s.declared),
+                    amount_text(&s.equivalent),
+                    s.equivalent_pct_of_declared
+                        .map_or(String::new(), |v| format!(" ({v:.0} % of declared)"))
+                ),
+                &format!("    {:<12} ", clip(s.plan.as_deref().unwrap_or("plan"), 12)),
+                &" ".repeat(17),
+                17,
+            );
+        }
+        for x in &pl.extras {
+            out += &row(
+                "extra",
+                &format!(
+                    "{} {} · {}",
+                    x.date,
+                    x.label.as_deref().unwrap_or(""),
+                    amount_text(&x.declared)
+                ),
+            );
+        }
+        if let Some(a) = &pl.declared {
+            out += &row("declared", &amount_text(a));
+        }
+        if let Some(a) = &pl.on_plan_days {
+            out += &row("on plan days", &amount_text(a));
+        }
+        if let Some(a) = &pl.outside_plan_days {
+            out += &row("other days", &amount_text(a));
+        }
+    }
+
+    // Break-even: always with range, assumptions and the quota sentence.
+    let b = &e.break_even;
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Break-even, subscription against API list prices")
+    );
+    if b.available {
+        if let (Some(eq), Some(d)) = (&b.equivalent, &b.declared) {
+            let span = |lo: Option<f64>, hi: Option<f64>| match (lo, hi) {
+                (Some(l), Some(h)) => format!("{} to {}", eur(l), eur(h)),
+                _ => "unknown".to_owned(),
+            };
+            out += &row(
+                "equivalent",
+                &format!(
+                    "{} · range {} · {} plan days, {} with requests",
+                    eq.eur.map_or("unknown".to_owned(), eur),
+                    span(eq.low_eur, eq.high_eur),
+                    b.plan_days,
+                    b.active_days
+                ),
+            );
+            out += &row("declared", &amount_text(d));
+        }
+        let figure = |f: &Option<agentmeter_core::economics::Figure>, unit: &str| {
+            f.as_ref().map_or("unknown".to_owned(), |f| {
+                let v = |x: Option<f64>| x.map_or("unknown".to_owned(), |x| format!("{x:.1}"));
+                format!(
+                    "{unit}: {} (range {} to {})",
+                    v(f.value),
+                    v(f.low),
+                    v(f.high)
+                )
+            })
+        };
+        out += &row(
+            "share",
+            &figure(&b.equivalent_pct_of_declared, "% of declared"),
+        );
+        if let Some(m) = &b.effective_monthly {
+            out += &row("monthly price", &amount_text(m));
+        }
+        out += &row(
+            "break-even",
+            &format!(
+                "{} · {}{}",
+                figure(&b.break_even_active_days, "active days a month"),
+                figure(&b.break_even_million_tokens, "million tokens a month"),
+                match b.reached_within_month {
+                    Some(true) => " · reached within the month at the observed rate",
+                    Some(false) => " · not reached within the month at the observed rate",
+                    None => "",
+                }
+            ),
+        );
+    } else {
+        out += &row("break-even", b.reason.as_deref().unwrap_or("not available"));
+    }
+    out += &row("range basis", &b.range_basis);
+    for a in &b.assumptions {
+        out += &wrap(style, a, "    - ", "      ", 6);
+    }
+    out += &row("quota", b.quota);
+    reading(&mut out, &b.reading);
+
+    // Cache sensitivity.
+    let c = &e.cache_sensitivity;
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Cache what-if (scenarios)")
+    );
+    if c.available {
+        out += &row(
+            "observed",
+            &format!(
+                "hit rate {:.1} % of {} prompt tokens · {}",
+                c.observed_hit_rate_pct.unwrap_or(0.0),
+                tokens(c.prompt_tokens),
+                amount_text(&c.observed)
+            ),
+        );
+        for s in &c.scenarios {
+            out += &row(
+                &format!("{} % hit", s.hit_rate_pct),
+                &format!(
+                    "{}{}",
+                    amount_text(&s.amount),
+                    s.delta_vs_observed_eur.map_or(String::new(), |d| format!(
+                        " · {}{} against observed",
+                        if d < 0.0 { "-" } else { "+" },
+                        eur(d.abs())
+                    ))
+                ),
+            );
+        }
+    } else {
+        out += &row("what-if", c.reason.as_deref().unwrap_or("not available"));
+    }
+    for a in &c.assumptions {
+        out += &wrap(style, a, "    - ", "      ", 6);
+    }
+    reading(&mut out, &c.reading);
+
+    // Model switches.
+    let m = &e.model_switches;
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Model switches")
+    );
+    if m.available {
+        out += &row(
+            "switches",
+            &format!(
+                "{} · {} with a cache write · {} with {}+ tokens written · {} tokens in the first writes",
+                count(m.switches),
+                count(m.with_cache_write),
+                count(m.rebuild_sized),
+                count(m.rebuild_min_write_tokens),
+                tokens(m.write_tokens)
+            ),
+        );
+        out += &row("write cost", &amount_text(&m.observed));
+        out += &row("rebuild-sized", &amount_text(&m.rebuild_sized_cost));
+        for p in &m.pairs {
+            out += &wrap(
+                style,
+                &format!(
+                    "{} switches · {} tokens · {}",
+                    count(p.switches),
+                    tokens(p.write_tokens),
+                    amount_text(&p.amount)
+                ),
+                &format!("    {} -> {}: ", clip(&p.from, 20), clip(&p.to, 20)),
+                &" ".repeat(8),
+                8,
+            );
+        }
+    } else {
+        out += &row("switches", m.reason.as_deref().unwrap_or("not available"));
+    }
+    reading(&mut out, &m.reading);
+
+    // Reconciliation with the tool's own cost.
+    let c = &e.reconciliation;
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Against the tool's own cost estimate")
+    );
+    if c.available {
+        out += &row(
+            "compared",
+            &format!(
+                "{} of {} sessions with a cost-state; {} within {:.0} % ({}), {}; {} also within it with the tool's cost of models the logs hold no request for",
+                count(c.sessions_compared),
+                count(c.sessions_with_tool_state),
+                count(c.sessions_within_tolerance),
+                c.tolerance_pct,
+                c.share_within_pct
+                    .map_or("none".to_owned(), |s| format!("{s:.1} %")),
+                match c.confirmed {
+                    Some(true) => "confirmed",
+                    Some(false) => "not confirmed",
+                    None => "nothing to confirm",
+                },
+                count(c.sessions_within_tolerance_full)
+            ),
+        );
+        if let (Some(t), Some(o)) = (&c.tool_total, &c.reconstructed_total) {
+            out += &row(
+                "totals",
+                &format!(
+                    "{} {} (estimated by the tool) · {} {} (reconstructed) · {}",
+                    usd_text(t.usd),
+                    t.kind.replace('_', " "),
+                    usd_text(o.usd),
+                    o.kind,
+                    c.deviation_pct_total
+                        .map_or("no deviation figure".to_owned(), |d| format!(
+                            "{d:+.2} % against the tool"
+                        ))
+                ),
+            );
+        }
+        out += &row(
+            "tokens agree",
+            &format!(
+                "{} sessions have token counts within 1 % of the tool's; {} of them are within the cost tolerance",
+                count(c.sessions_tokens_agree),
+                count(c.sessions_tokens_agree_within)
+            ),
+        );
+        if let Some(o) = &c.tool_only_models_usd {
+            out += &row(
+                "tool only",
+                &format!(
+                    "{} {} for models the logs hold no request for (background calls the transcript does not store); not in the comparison",
+                    usd_text(o.usd),
+                    o.kind.replace('_', " ")
+                ),
+            );
+        }
+        for n in &c.not_comparable {
+            out += &row(
+                "not compared",
+                &format!("{} sessions: {}", count(n.sessions), n.reason),
+            );
+        }
+        for cause in &c.causes {
+            out += &row(
+                "cause",
+                &format!(
+                    "{} · {} sessions outside the tolerance",
+                    cause.cause,
+                    count(cause.sessions)
+                ),
+            );
+        }
+        for o in &c.outliers {
+            out += &row(
+                "outlier",
+                &format!(
+                    "{} · tool {} · reconstructed {} · {} · {}",
+                    clip(&o.session, 36),
+                    usd_text(o.tool.usd),
+                    usd_text(o.reconstructed.usd),
+                    o.deviation_pct
+                        .map_or("n/a".to_owned(), |d| format!("{d:+.1} %")),
+                    o.cause
+                ),
+            );
+        }
+    } else {
+        out += &row("compared", c.reason.as_deref().unwrap_or("not available"));
+    }
+    reading(&mut out, &c.reading);
+
+    // What cannot be determined.
+    out += &format!(
+        "
+{}
+",
+        style.bold("  Not determinable")
+    );
+    for n in &e.not_determinable {
+        out += &wrap(
+            style,
+            &n.reason,
+            &format!("    {}: ", n.topic),
+            "      ",
+            6 + n.topic.chars().count() + 2,
+        );
+    }
+    out
 }
 
 fn budget_text(b: &agentmeter_core::budget::BudgetReport, style: Style) -> String {
@@ -2873,6 +3350,9 @@ fn json_source(report: &Report) -> Value {
     }
     if let Some(v) = report.budget {
         put("budget", json!(v));
+    }
+    if let Some(v) = report.economics {
+        put("economics", json!(v));
     }
     if let Some(v) = report.ai_report {
         put("ai_report", json!(v));

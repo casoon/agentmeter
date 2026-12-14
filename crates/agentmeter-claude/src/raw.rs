@@ -44,11 +44,23 @@ pub struct RawLine<'a> {
     pub has_unknown_model_cost: Option<bool>,
 }
 
-/// One model's entry of a `cost-state` line; only the cost is read.
+/// One model's entry of a `cost-state` line: the cost and the tokens it was computed from.
 #[derive(Deserialize)]
 pub struct RawModelCost {
     #[serde(rename = "costUSD", default)]
     pub cost_usd: Option<f64>,
+    #[serde(rename = "inputTokens", default)]
+    pub input: Option<u64>,
+    #[serde(rename = "outputTokens", default)]
+    pub output: Option<u64>,
+    #[serde(rename = "cacheReadInputTokens", default)]
+    pub cache_read: Option<u64>,
+    #[serde(rename = "cacheCreationInputTokens", default)]
+    pub cache_creation: Option<u64>,
+    #[serde(rename = "cacheCreationEphemeral5mInputTokens", default)]
+    pub cache_creation_5m: Option<u64>,
+    #[serde(rename = "cacheCreationEphemeral1hInputTokens", default)]
+    pub cache_creation_1h: Option<u64>,
 }
 
 /// The run figures in the result of a delegated agent that ran in the foreground.

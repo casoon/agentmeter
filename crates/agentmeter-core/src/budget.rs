@@ -83,9 +83,11 @@ pub struct Config {
     pub prices: Vec<PriceEntry>,
     /// Budget by tool name (`claude`, `codex`).
     pub budgets: BTreeMap<String, Budget>,
+    /// The plan history (`[[plan]]`, `[[plan_extra]]`) `--economics` reads.
+    pub declarations: crate::plans::Declarations,
 }
 
-fn check_keys(table: &Table, allowed: &[&str], place: &str) -> Result<(), String> {
+pub(crate) fn check_keys(table: &Table, allowed: &[&str], place: &str) -> Result<(), String> {
     match table.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(format!(
             "{place}: unknown key `{k}` (known: {})",
@@ -95,7 +97,7 @@ fn check_keys(table: &Table, allowed: &[&str], place: &str) -> Result<(), String
     }
 }
 
-fn text(table: &Table, key: &str, place: &str) -> Result<Option<String>, String> {
+pub(crate) fn text(table: &Table, key: &str, place: &str) -> Result<Option<String>, String> {
     match table.get(key) {
         None => Ok(None),
         Some(Value::Str(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
@@ -103,7 +105,7 @@ fn text(table: &Table, key: &str, place: &str) -> Result<Option<String>, String>
     }
 }
 
-fn date(table: &Table, key: &str, place: &str) -> Result<Option<String>, String> {
+pub(crate) fn date(table: &Table, key: &str, place: &str) -> Result<Option<String>, String> {
     match text(table, key, place)? {
         Some(d) if parse_date_ms(&d).is_some() => Ok(Some(d)),
         Some(d) => Err(format!(
@@ -113,7 +115,7 @@ fn date(table: &Table, key: &str, place: &str) -> Result<Option<String>, String>
     }
 }
 
-fn number(table: &Table, key: &str, place: &str) -> Result<Option<f64>, String> {
+pub(crate) fn number(table: &Table, key: &str, place: &str) -> Result<Option<f64>, String> {
     match table.get(key) {
         None => Ok(None),
         Some(Value::Num(n)) if *n >= 0.0 => Ok(Some(*n)),
@@ -121,7 +123,7 @@ fn number(table: &Table, key: &str, place: &str) -> Result<Option<f64>, String> 
     }
 }
 
-fn required<T>(value: Option<T>, key: &str, place: &str) -> Result<T, String> {
+pub(crate) fn required<T>(value: Option<T>, key: &str, place: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{place}: `{key}` is required"))
 }
 
@@ -146,11 +148,16 @@ pub fn parse_config_with(input: &str, require_prices: bool) -> Result<Config, St
             ));
         }
     }
-    if let Some(name) = doc.arrays.keys().find(|n| *n != "prices.model") {
+    if let Some(name) = doc
+        .arrays
+        .keys()
+        .find(|n| !matches!(n.as_str(), "prices.model" | "plan" | "plan_extra"))
+    {
         return Err(format!(
-            "unknown table [[{name}]] (known: [[prices.model]])"
+            "unknown table [[{name}]] (known: [[prices.model]], [[plan]], [[plan_extra]])"
         ));
     }
+    let declarations = crate::plans::parse(&doc)?;
     let empty = Table::new();
     if !require_prices
         && !doc.tables.contains_key("prices")
@@ -258,6 +265,7 @@ pub fn parse_config_with(input: &str, require_prices: bool) -> Result<Config, St
         factors,
         prices: entries,
         budgets,
+        declarations,
     })
 }
 

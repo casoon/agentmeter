@@ -180,7 +180,12 @@ pub struct Options {
     pub capture: Option<CaptureAction>,
     /// The month's usage priced with the user's own table (`agentmeter.toml`), as an estimate.
     pub budget: bool,
-    /// The month `--budget` covers (`YYYY-MM`); the current one when `None`.
+    /// What a month of usage is worth at list prices, in cost components, against the declared
+    /// plan history, with cache what-ifs, model-switch cost and a check against `cost-state`.
+    pub economics: bool,
+    /// Cache hit rates in percent for the what-if of `--economics`; empty = the default levels.
+    pub cache_hit: Vec<u32>,
+    /// The month `--budget` and `--economics` cover (`YYYY-MM`); the current one when `None`.
     pub month: Option<(i64, i64)>,
     /// The `agentmeter.toml` to read instead of the default places.
     pub config: Option<String>,
@@ -244,6 +249,17 @@ pub enum Invocation {
     Version,
     /// Something the line got wrong; the text says what.
     Error(String),
+}
+
+/// `50,80,95` into ascending percentages of 0 to 100, each once.
+fn parse_levels(value: &str) -> Option<Vec<u32>> {
+    let mut levels: Vec<u32> = value
+        .split(',')
+        .map(|p| p.trim().parse::<u32>().ok().filter(|p| *p <= 100))
+        .collect::<Option<_>>()?;
+    levels.sort_unstable();
+    levels.dedup();
+    (!levels.is_empty()).then_some(levels)
 }
 
 fn parse_since(value: &str) -> Option<Since> {
@@ -314,6 +330,22 @@ where
             }
             "--retention" => options.retention = true,
             "--budget" => options.budget = true,
+            "--economics" => options.economics = true,
+            "--cache-hit" => match args.next() {
+                Some(value) => match parse_levels(&value) {
+                    Some(levels) => options.cache_hit = levels,
+                    None => {
+                        return Invocation::Error(format!(
+                            "`{value}` is not a list of hit rates; use percentages like 50,80,95"
+                        ));
+                    }
+                },
+                None => {
+                    return Invocation::Error(
+                        "--cache-hit needs percentages like 50,80,95".to_owned(),
+                    );
+                }
+            },
             "--save-daily" => options.save_daily = true,
             "--month" => match args.next() {
                 Some(value) => match agentmeter_core::budget::parse_month(&value) {
@@ -492,6 +524,7 @@ where
             );
         }
         let others = options.budget
+            || options.economics
             || options.save_daily
             || options.prices.is_some()
             || options.since.is_some()
@@ -553,18 +586,26 @@ where
             "--changed-on sets both periods itself; it does not combine with --since".to_owned(),
         );
     }
-    if (options.month.is_some() || options.config.is_some()) && !options.budget {
-        return Invocation::Error("--month and --config need --budget".to_owned());
+    if (options.month.is_some() || options.config.is_some())
+        && !(options.budget || options.economics)
+    {
+        return Invocation::Error("--month and --config need --budget or --economics".to_owned());
     }
-    if options.budget && (options.since.is_some() || options.project.is_some()) {
+    if (options.budget || options.economics)
+        && (options.since.is_some() || options.project.is_some())
+    {
         return Invocation::Error(
-            "--budget covers a whole month of every project; it does not combine with --since \
-             or --project (use --month)"
+            "--budget and --economics cover a whole month of every project; they do not combine \
+             with --since or --project (use --month)"
                 .to_owned(),
         );
     }
+    if !options.cache_hit.is_empty() && !options.economics {
+        return Invocation::Error("--cache-hit needs --economics".to_owned());
+    }
     if options.save_daily
         && (options.budget
+            || options.economics
             || options.prices.is_some()
             || options.since.is_some()
             || options.project.is_some()
@@ -572,7 +613,7 @@ where
     {
         return Invocation::Error(
             "--save-daily writes every day the logs hold, alone: it does not combine with \
-             --budget, --prices, --since, --project or the capture options"
+             --budget, --economics, --prices, --since, --project or the capture options"
                 .to_owned(),
         );
     }
@@ -599,6 +640,7 @@ where
         || options.compaction_causes
         || options.changed_on.is_some()
         || options.budget
+        || options.economics
         || options.save_daily
         || importing
         || options.prices_diff.is_some()
@@ -720,8 +762,22 @@ Options:
                          never 0. No network. Days the logs no longer hold come from the daily
                          files if you wrote them (--save-daily). The month is the current one
                          (UTC) unless --month says otherwise.
-      --month <YYYY-MM>  The month --budget covers.
-      --config <file>    The agentmeter.toml for --budget; else ./agentmeter.toml, else
+      --economics        What the month's usage is worth at list prices, from the same logs
+                         and price book as --budget: cost split into fresh input, cache
+                         reads, cache writes (5 min, 1 h) and output (thinking where logged);
+                         your declared plans ([[plan]] in agentmeter.toml, a change in the
+                         middle of a month prorated by day) set against the API list-price
+                         equivalent of the usage on those days, with a break-even range, its
+                         assumptions and the note that the plan quota is not local; cache
+                         what-ifs; the cost of model switches; a comparison of every session
+                         with Claude Code's own cost-state estimate; and what cannot be
+                         determined. Every amount says what it is (reconstructed, list-price
+                         equivalent, declared, scenario, estimated by the tool) and how
+                         complete it is. No network; reads the logs only, not the daily file.
+      --cache-hit <list> Hit rates in percent for the --economics what-if, like 50,80,95
+                         (default 50,70,90,95).
+      --month <YYYY-MM>  The month --budget and --economics cover.
+      --config <file>    The agentmeter.toml for --budget and --economics; else ./agentmeter.toml, else
                          $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
                          ~/.config/agentmeter/agentmeter.toml.
       --save-daily       Write the token counts per UTC day and model of every source to
@@ -978,6 +1034,39 @@ mod tests {
             &["--budget", "--month"],
             &["--budget", "--since", "7d"],
             &["--budget", "--project", "x"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn economics_stands_alone_takes_a_month_a_config_and_hit_rate_levels() {
+        let Invocation::Run(options) = run(&[
+            "--economics",
+            "--month",
+            "2026-11",
+            "--config",
+            "a.toml",
+            "--cache-hit",
+            "90,50",
+        ]) else {
+            panic!("expected a run");
+        };
+        assert!(options.economics && !options.budget && !options.summary);
+        assert_eq!(options.month, Some((2026, 11)));
+        assert_eq!(options.cache_hit, [50, 90]);
+        let Invocation::Run(options) = run(&["--economics"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.cache_hit.is_empty());
+        for bad in [
+            &["--economics", "--since", "7d"][..],
+            &["--economics", "--project", "x"],
+            &["--economics", "--save-daily"],
+            &["--cache-hit", "50"],
+            &["--economics", "--cache-hit", "101"],
+            &["--economics", "--cache-hit", "x"],
+            &["--economics", "--cache-hit"],
         ] {
             assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
         }

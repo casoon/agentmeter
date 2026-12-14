@@ -36,7 +36,7 @@ const BASELINE_MIN_SAMPLE: usize = 5;
 
 /// Smallest cache write after a pause that counts as a rebuild.
 /// Source: `plan/referenz/00-konzept.md` section 6 (`cache-rebuild`, 100k).
-const REBUILD_MIN_WRITE_TOKENS: u64 = 100_000;
+pub(crate) const REBUILD_MIN_WRITE_TOKENS: u64 = 100_000;
 /// Shortest cache lifetime; a gap below it cannot have expired any cache.
 /// Source: Anthropic prompt caching, default lifetime 5 minutes (`plan/referenz/04`).
 const CACHE_TTL_SHORT_MS: i64 = 5 * MINUTE_MS;
