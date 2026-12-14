@@ -111,6 +111,7 @@ pub struct Report<'a> {
     pub retention: Option<&'a agentmeter_core::gaps::Retention>,
     pub budget: Option<&'a agentmeter_core::budget::BudgetReport>,
     pub economics: Option<&'a agentmeter_core::economics::EconomicsReport>,
+    pub scenario: Option<&'a agentmeter_core::scenario::ScenarioReport>,
     pub ai_report: Option<&'a agentmeter_core::ai_report::AiReport>,
 }
 
@@ -240,6 +241,9 @@ pub fn text(report: &Report, style: Style) -> String {
     if let Some(e) = report.economics {
         out += &economics_text(e, style);
     }
+    if let Some(s) = report.scenario {
+        out += &scenario_text(s, style);
+    }
     if let Some(c) = report.compare {
         out += &compare_text(c, style);
     }
@@ -339,6 +343,151 @@ fn amount_text(a: &agentmeter_core::economics::Amount) -> String {
         (Some(v), _) => format!("{} [{kind}]", eur(v)),
         (None, _) => format!("unknown [{kind}]"),
     }
+}
+
+fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) -> String {
+    use agentmeter_core::scenario::{Row, Section};
+    let mut out = heading(
+        style,
+        "SCENARIOS (price scenarios, not evidence of performance)",
+    );
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
+    let state = match r.state {
+        "complete" => "complete".to_owned(),
+        _ => "in progress".to_owned(),
+    };
+    out += &row("month", &format!("{} (UTC) · {state}", r.month));
+    out += &row("note", r.notice);
+    let a = &r.assumptions;
+    out += &format!("\n{}\n", style.bold("  Assumptions"));
+    for p in &a.prices {
+        out += &row(
+            &p.id,
+            &format!(
+                "{} as of {} ({} days old) · {} · source: {}{}{}",
+                p.snapshot_id
+                    .as_ref()
+                    .map_or("table".to_owned(), |id| format!("snapshot {id}")),
+                p.as_of,
+                p.age_days,
+                p.currency,
+                p.source,
+                if p.stale {
+                    format!(
+                        " · CHECK: a price is more than {} days old or dated in the future",
+                        p.stale_after_days
+                    )
+                } else {
+                    String::new()
+                },
+                if p.validity_unknown {
+                    " · a price names no validity window"
+                } else {
+                    ""
+                }
+            ),
+        );
+    }
+    out += &row("tokens", &a.tokens);
+    out += &row("token factor", &a.token_factor_note);
+    out += &row("cache", &a.cache);
+    out += &row("speed, region", &a.speed_and_region);
+    out += &row("currency", &a.currency);
+
+    let section = |out: &mut String, title: &str, s: &Section| {
+        *out += &format!("\n{}\n", style.bold(&format!("  {title}")));
+        let Some(base) = &s.baseline else {
+            *out += &row("not available", s.reason.as_deref().unwrap_or(""));
+            return;
+        };
+        *out += &row(
+            "as run",
+            &format!(
+                "{} · {} requests · {} tokens · at the prices of baseline",
+                amount_text(&base.amount),
+                count(base.requests),
+                tokens(base.tokens.total())
+            ),
+        );
+        let base_eur = base
+            .amount
+            .eur
+            .filter(|_| base.amount.completeness == "exact");
+        let difference = |delta: Option<f64>| match (delta, base_eur) {
+            (Some(d), Some(b)) if b > 0.0 => format!(" ({:+.1}%)", d / b * 100.0 + 0.0),
+            _ => String::new(),
+        };
+        let signed = |d: f64| format!("{}{}", if d >= 0.0 { "+" } else { "-" }, eur(d.abs()));
+        for r in &s.rows {
+            let Row {
+                label,
+                amount,
+                delta_vs_baseline_eur,
+                comparable,
+                ..
+            } = r;
+            let compared = match (delta_vs_baseline_eur, comparable) {
+                (Some(d), true) => {
+                    format!(
+                        " · {} against the baseline{}",
+                        signed(*d),
+                        difference(Some(*d))
+                    )
+                }
+                _ => format!(
+                    " · not comparable: {}",
+                    r.not_comparable_reason.as_deref().unwrap_or("")
+                ),
+            };
+            *out += &row(
+                "scenario",
+                &format!("{label} · {}{compared}", amount_text(amount)),
+            );
+            for h in &r.by_hit_rate {
+                let at = match (h.delta_vs_baseline_eur, h.amount.eur) {
+                    (Some(d), _) => format!(
+                        "{} · {} against the baseline{}",
+                        amount_text(&h.amount),
+                        signed(d),
+                        difference(Some(d))
+                    ),
+                    _ => amount_text(&h.amount),
+                };
+                *out += &row("", &format!("  at {}% cache reads: {at}", h.hit_rate_pct));
+            }
+            for n in &r.notes {
+                *out += &row("", &format!("  note: {n}"));
+            }
+            if let Some(h) = &r.hypothesis {
+                *out += &row("hypothesis", &h.statement);
+            }
+        }
+        if let Some(h) = s.rows.iter().find_map(|r| r.hypothesis.as_ref()) {
+            *out += &row("test (each)", &h.test);
+            *out += &row("refuted if", &h.falsified_if);
+        }
+        for c in &s.caveats {
+            *out += &row("caveat", c);
+        }
+    };
+    section(&mut out, "All requests of the month", &r.provider_model);
+    section(
+        &mut out,
+        "Sub-agent requests as another model (a hypothesis, not a recommendation)",
+        &r.subagents,
+    );
+    out += &format!("\n{}\n", style.bold("  Not determinable"));
+    for n in &r.not_determinable {
+        out += &wrap(
+            style,
+            &n.reason,
+            &format!("    {}: ", n.topic),
+            "      ",
+            6 + n.topic.chars().count() + 2,
+        );
+    }
+    out
 }
 
 fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style) -> String {
@@ -3409,6 +3558,9 @@ fn json_source(report: &Report) -> Value {
     }
     if let Some(v) = report.economics {
         put("economics", json!(v));
+    }
+    if let Some(v) = report.scenario {
+        put("scenario", json!(v));
     }
     if let Some(v) = report.ai_report {
         put("ai_report", json!(v));

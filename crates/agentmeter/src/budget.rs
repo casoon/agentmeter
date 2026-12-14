@@ -7,6 +7,7 @@ use agentmeter_core::budget::{self, BudgetReport, Config, Input};
 use agentmeter_core::daily::{self, Days};
 use agentmeter_core::economics::{self, EconomicsReport};
 use agentmeter_core::prices::PriceBook;
+use agentmeter_core::scenario::{self, ScenarioReport};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -15,6 +16,8 @@ pub struct Setup {
     /// The budgets; the prices are in `book`.
     pub config: Config,
     pub book: PriceBook,
+    /// The snapshots of `--scenario-prices`, in the order given.
+    pub alternatives: Vec<PriceBook>,
     pub month: (i64, i64),
 }
 
@@ -66,9 +69,19 @@ pub fn setup(options: &Options, now_ms: i64) -> Result<Setup, String> {
     if month > current {
         return Err(format!("{:04}-{:02} is in the future", month.0, month.1));
     }
+    let alternatives = options
+        .scenario_prices
+        .iter()
+        .map(|spec| {
+            prices::load(spec)
+                .map(|s| s.book())
+                .map_err(|e| format!("--scenario-prices: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Setup {
         config,
         book,
+        alternatives,
         month,
     })
 }
@@ -127,6 +140,28 @@ pub fn economics(
         month: setup.month.1,
         now_ms,
         hit_levels: levels,
+    });
+    report.check()?;
+    Ok(report)
+}
+
+/// The scenario report of one source; it refuses its own output when it breaks a promise.
+pub fn scenario(
+    source: &Source,
+    setup: &Setup,
+    options: &Options,
+    now_ms: i64,
+) -> Result<ScenarioReport, String> {
+    let report = scenario::report(&scenario::Input {
+        dataset: &source.dataset,
+        book: &setup.book,
+        alternatives: &setup.alternatives,
+        models: &options.scenario_model,
+        token_factor: options.token_factor.unwrap_or(1.0),
+        hit_levels: &options.cache_hit,
+        year: setup.month.0,
+        month: setup.month.1,
+        now_ms,
     });
     report.check()?;
     Ok(report)

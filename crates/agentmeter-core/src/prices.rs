@@ -23,9 +23,9 @@ pub const ORIGINS: [&str; 5] = [
 pub const QUALITIES: [&str; 4] = ["listed", "aggregator", "derived", "assumed"];
 
 /// `speed` values of a log that need no price modifier.
-const STANDARD_SPEEDS: [&str; 1] = ["standard"];
+pub(crate) const STANDARD_SPEEDS: [&str; 1] = ["standard"];
 /// `inference_geo` values of a log that need no price modifier.
-const NEUTRAL_GEOS: [&str; 2] = ["global", "not_available"];
+pub(crate) const NEUTRAL_GEOS: [&str; 2] = ["global", "not_available"];
 
 /// Rates per million tokens in the currency of the book. A class without a rate is unpriced.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -134,5 +134,5 @@ window, thinking tokens a log does not record, and days without requests in the 
 - Prices are those of your book per class and request; batch, priority and enterprise prices are
   not modelled.
 - The break-even assumes every active day looks like the average active day observed.
-- No comparison between providers or models and no invoice import.
+- No comparison between providers or models (see [Scenarios](../scenarios/)) and no invoice import.
 - The JSON is described in the [JSON reference](../json/).

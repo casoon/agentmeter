@@ -126,6 +126,7 @@ agentmeter --compaction-settings # also compare today's autoCompactWindow with t
 agentmeter --retention         # also read cleanupPeriodDays and compare it with the oldest request (see below)
 agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
 agentmeter --economics         # cost per token class, plan history, break-even range, cache what-if (see below)
+agentmeter --scenario --scenario-model <m> --prices <id>  # the month's tokens at other prices, models or hit rates (see below)
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
 agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
@@ -297,6 +298,19 @@ cost estimate (`cost-state`, shown as "estimated by the tool"). Every amount say
 reconstructed, a list-price equivalent, declared or a scenario, and how complete it is; a missing
 price is never 0. A subscription's quota is not stored locally, and every break-even output says
 so. No network, no scores, no recommendations. Details: [docs/reference/economics.md](docs/reference/economics.md).
+
+## Scenarios: `--scenario`
+
+`--scenario` takes the tokens of one month (`--month`) and prices them again: the same models at
+the prices of other snapshots (`--scenario-prices <id>,...`), all tokens as other models
+(`--scenario-model m1,m2`), at other cache hit rates (`--cache-hit 70,95`) or with a token factor
+(`--token-factor 1.3`). Sub-agent requests priced as another model are a hypothesis with a test and
+what would refute it, listed with their disadvantages (quality, other token counts, cache that
+does not carry over). It is a price scenario, **not evidence of performance**: nothing says another
+model or provider does the same work. Every amount is a `scenario`, every output states its
+assumptions (prices per snapshot and day, identical tokens, cache, currency and rate), a missing
+price makes a row a lower bound or "not comparable" and is never 0. No ranking, no score, no
+network. Details: [docs/reference/scenarios.md](docs/reference/scenarios.md).
 
 ## Before and after a change: `--changed-on <date>`
 

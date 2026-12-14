@@ -24,6 +24,7 @@ pub mod price_snapshot;
 pub mod prices;
 pub mod reconcile;
 pub mod report;
+pub mod scenario;
 pub mod skills;
 pub mod subagents;
 pub mod time;

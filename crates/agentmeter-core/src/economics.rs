@@ -573,7 +573,7 @@ pub fn reshape(t: &Tokens, pct: u32) -> Tokens {
     out
 }
 
-fn month_start(year: i64, month: i64) -> i64 {
+pub(crate) fn month_start(year: i64, month: i64) -> i64 {
     parse_date_ms(&format!("{year:04}-{month:02}-01")).expect("a valid month")
 }
 

@@ -326,12 +326,14 @@ fn documented_json_fields_equal_the_real_ones() {
         .into_iter()
         .filter(|(path, _)| {
             !path.starts_with("sources[].economics")
+                && !path.starts_with("sources[].scenario")
                 // Has its own test: the fixture here names no pricier model.
                 && path != "sources[].subagents.model_hints[]"
         })
         .map(|(path, mut fields)| {
             if path == "sources[]" {
                 fields.remove("economics");
+                fields.remove("scenario");
             }
             (path, fields)
         })
@@ -3732,6 +3734,407 @@ fn documented_economics_fields_equal_the_real_ones() {
         documented.len(),
         51,
         "the doc lists the economics objects: {:?}",
+        documented.keys()
+    );
+    for (path, fields) in &documented {
+        let Some(object) = object_at(&v, path) else {
+            panic!("documented path {path} is not in the output");
+        };
+        let actual: std::collections::BTreeSet<String> =
+            object.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(&actual, fields, "fields of {path}");
+    }
+}
+
+// ---- scenarios ----
+
+/// The scenario fixture: provider A (USD, 0.5 EUR per USD) prices `m-main` and `m-sub`; provider
+/// B (EUR) prices `m-main` cheaper and `m-local`, a local model at an assumed cost rate, but not
+/// `m-sub`. One session of two `m-main` requests and an agent with two `m-sub` requests.
+struct Scn {
+    store: std::path::PathBuf,
+    a: String,
+    b: String,
+}
+
+fn scn(name: &str) -> Scn {
+    let store = temp_store(name);
+    let id = |file: &str| {
+        import_json(&store, &fixtures().join(file), &["--format", "agentmeter"])["snapshot_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = id("scenario/prices-a.json");
+    let b = id("scenario/prices-b.json");
+    Scn { store, a, b }
+}
+
+impl Scn {
+    fn run(&self, extra: &[&str]) -> Output {
+        let mut args = vec!["--scenario", "--month", "2026-11", "--prices", &self.a];
+        args.extend_from_slice(extra);
+        in_store(&self.store, "scenario", &args)
+    }
+
+    fn json(&self, extra: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--json", "--scenario-prices", &self.b];
+        args.extend_from_slice(extra);
+        let out = self.run(&args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["sources"][0]["scenario"].clone()
+    }
+}
+
+fn row<'a>(section: &'a serde_json::Value, model: &str, prices: &str) -> &'a serde_json::Value {
+    section["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["prices"] == prices
+                && match r["model"].as_str() {
+                    Some(m) => m == model,
+                    None => model.is_empty(),
+                }
+        })
+        .unwrap_or_else(|| panic!("no row {model:?} at {prices}"))
+}
+
+#[test]
+fn scenario_rows_match_the_hand_calculation() {
+    let s = scn("scn-hand");
+    let e = s.json(&["--scenario-model", "m-main,m-local", "--cache-hit", "100"]);
+    let all = &e["provider_model"];
+    // As run at A: 0.922 USD = 0.461 EUR (main 0.34 + agent 0.582 USD).
+    close(&all["baseline"]["eur"], 0.461);
+    assert_eq!(all["baseline"]["kind"], "reconstructed");
+    // Same models at B: m-main 0.246 EUR, but B has no price for m-sub: a lower bound, no difference.
+    let same = row(all, "", "alt-1");
+    close(&same["eur"], 0.246);
+    assert_eq!(same["completeness"], "lower_bound");
+    assert_eq!(same["comparable"], false);
+    assert!(same["delta_vs_baseline_eur"].is_null());
+    assert!(
+        same["not_comparable_reason"]
+            .as_str()
+            .unwrap()
+            .contains("m-sub")
+    );
+    // All tokens as m-main at B: 1.107 EUR, +0.646 against the baseline.
+    let main_b = row(all, "m-main", "alt-1");
+    close(&main_b["eur"], 1.107);
+    close(&main_b["delta_vs_baseline_eur"], 0.646);
+    assert_eq!(main_b["kind"], "scenario");
+    // As m-main at A: 0.752 EUR.
+    close(&row(all, "m-main", "baseline")["eur"], 0.752);
+    // The same models at A with every prompt token read from the cache: 0.1425 EUR.
+    let at_full = &row(all, "", "baseline")["by_hit_rate"][0];
+    assert_eq!(at_full["hit_rate_pct"], 100);
+    close(&at_full["eur"], 0.1425);
+    close(&at_full["delta_vs_baseline_eur"], 0.1425 - 0.461);
+
+    // Sub-agent requests only: 2 requests, 0.582 USD = 0.291 EUR as run.
+    let sub = &e["subagents"];
+    assert_eq!(sub["baseline"]["requests"], 2);
+    close(&sub["baseline"]["eur"], 0.291);
+    // As m-main at A: 1.164 USD = 0.582 EUR (+0.291); as m-local at B: 0.0229 EUR (-0.2681).
+    close(&row(sub, "m-main", "baseline")["eur"], 0.582);
+    close(
+        &row(sub, "m-main", "baseline")["delta_vs_baseline_eur"],
+        0.291,
+    );
+    close(&row(sub, "m-local", "alt-1")["eur"], 0.0229);
+    close(
+        &row(sub, "m-local", "alt-1")["delta_vs_baseline_eur"],
+        -0.2681,
+    );
+}
+
+#[test]
+fn scenario_without_a_price_is_not_comparable_and_never_zero() {
+    let s = scn("scn-unpriced");
+    let e = s.json(&["--scenario-model", "m-local"]);
+    // A does not price the local model; B does, at the rate the user wrote down.
+    let at_a = row(&e["provider_model"], "m-local", "baseline");
+    assert!(at_a["eur"].is_null());
+    assert_eq!(at_a["completeness"], "unknown");
+    assert_eq!(at_a["comparable"], false);
+    assert!(at_a["delta_vs_baseline_eur"].is_null());
+    let why = at_a["not_comparable_reason"].as_str().unwrap();
+    assert!(why.contains("m-local") && why.contains("no price"), "{why}");
+    assert_eq!(at_a["unpriced"][0]["model"], "m-local");
+    let at_b = row(&e["provider_model"], "m-local", "alt-1");
+    assert_eq!(at_b["comparable"], true);
+    let used = &at_b["prices_used"][0];
+    assert_eq!(
+        (used["entry"].as_str(), used["quality"].as_str()),
+        (Some("m-local"), Some("assumed"))
+    );
+    // The text says so too.
+    let text = String::from_utf8(
+        s.run(&["--scenario-prices", &s.b, "--scenario-model", "m-local"])
+            .stdout,
+    )
+    .unwrap();
+    assert!(text.contains("not comparable"), "{text}");
+}
+
+#[test]
+fn scenario_subagent_rows_are_hypotheses_with_their_disadvantages() {
+    let s = scn("scn-hypothesis");
+    let e = s.json(&["--scenario-model", "m-main,m-local"]);
+    let sub = &e["subagents"];
+    assert_eq!(sub["available"], true);
+    let rows = sub["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4, "two models in two books");
+    for r in rows {
+        let h = &r["hypothesis"];
+        for field in ["statement", "test", "falsified_if"] {
+            assert!(
+                !h[field].as_str().unwrap_or("").trim().is_empty(),
+                "{field} of {}",
+                r["label"]
+            );
+        }
+        assert!(
+            h["statement"]
+                .as_str()
+                .unwrap()
+                .contains(r["model"].as_str().unwrap())
+        );
+        assert!(h["test"].as_str().unwrap().contains("at least 5"));
+        assert_eq!(r["kind"], "scenario");
+    }
+    let caveats = sub["caveats"].as_array().unwrap();
+    let text = caveats
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains("Quality and reliability"), "{text}");
+    assert!(
+        text.contains("other tokens") && text.contains("cache"),
+        "{text}"
+    );
+    // The all-requests rows carry no hypothesis.
+    assert!(
+        e["provider_model"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["hypothesis"].is_null())
+    );
+    // Without a model there is nothing to ask the sub-agent question about.
+    let none = s.json(&[]);
+    assert_eq!(none["subagents"]["available"], false);
+    assert!(
+        none["subagents"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("--scenario-model")
+    );
+}
+
+#[test]
+fn every_scenario_amount_is_a_scenario_and_nothing_is_summed() {
+    let s = scn("scn-kinds");
+    let e = s.json(&[
+        "--scenario-model",
+        "m-main,m-local",
+        "--cache-hit",
+        "50,100",
+    ]);
+    let mut found = 0;
+    every_amount_has_a_kind(&e, "scenario", &mut found);
+    assert!(found > 20, "{found} amounts checked");
+    // Rows and hit rate rows are scenarios, the baselines are reconstructions.
+    for section in ["provider_model", "subagents"] {
+        assert_eq!(e[section]["baseline"]["kind"], "reconstructed");
+        for r in e[section]["rows"].as_array().unwrap() {
+            assert_eq!(r["kind"], "scenario");
+            for h in r["by_hit_rate"].as_array().unwrap() {
+                assert_eq!(h["kind"], "scenario");
+            }
+        }
+    }
+    // No field of the output is a sum over scenarios.
+    fn keys(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    out.push(k.clone());
+                    keys(x, out);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| keys(x, out)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    keys(&e, &mut all);
+    for banned in [
+        "total",
+        "sum",
+        "score",
+        "rank",
+        "ranking",
+        "best",
+        "recommendation",
+    ] {
+        assert!(!all.iter().any(|k| k == banned), "{banned} in the output");
+    }
+    // The notice and the assumptions are always there.
+    assert!(
+        e["notice"]
+            .as_str()
+            .unwrap()
+            .contains("not evidence of performance")
+    );
+    assert!(!e["assumptions"]["items"].as_array().unwrap().is_empty());
+    assert_eq!(e["assumptions"]["token_factor"], 1.0);
+    assert!(
+        e["assumptions"]["token_factor_note"]
+            .as_str()
+            .unwrap()
+            .contains("No adjustment")
+    );
+}
+
+#[test]
+fn every_scenario_price_carries_its_provenance() {
+    let s = scn("scn-provenance");
+    let e = s.json(&["--scenario-model", "m-main,m-local"]);
+    let mut checked = 0;
+    for section in ["provider_model", "subagents"] {
+        let mut lists = vec![e[section]["baseline"]["prices_used"].clone()];
+        lists.extend(
+            e[section]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["prices_used"].clone()),
+        );
+        for used in lists.iter().flat_map(|l| l.as_array().unwrap()) {
+            for field in [
+                "entry",
+                "as_of",
+                "source",
+                "age_days",
+                "origin",
+                "quality",
+                "retrieved_at",
+                "valid_status",
+            ] {
+                assert!(!used[field].is_null(), "{field} of {used}");
+            }
+            let map = used.as_object().unwrap();
+            assert!(map.contains_key("valid_from") && map.contains_key("valid_to"));
+            checked += 1;
+        }
+    }
+    assert!(checked > 8, "{checked} price objects checked");
+    // Each book names its snapshot, hash, day and exchange rate.
+    let books = e["assumptions"]["prices"].as_array().unwrap();
+    assert_eq!(books.len(), 2);
+    assert_eq!(books[0]["snapshot_id"], s.a.as_str());
+    assert_eq!(books[1]["snapshot_id"], s.b.as_str());
+    assert_eq!(books[0]["fx"]["rate"], 0.5);
+    assert!(books[1]["fx"].is_null() && books[1]["currency"] == "EUR");
+    for b in books {
+        assert!(b["sha256"].as_str().unwrap().len() == 64);
+        assert_eq!(b["as_of"], "2026-11-01");
+    }
+}
+
+#[test]
+fn the_token_factor_is_a_visible_parameter_and_scales_only_the_scenario() {
+    let s = scn("scn-factor");
+    let e = s.json(&["--scenario-model", "m-main", "--token-factor", "2"]);
+    close(&e["provider_model"]["baseline"]["eur"], 0.461);
+    assert_eq!(e["assumptions"]["token_factor"], 2.0);
+    assert!(
+        e["assumptions"]["tokens"]
+            .as_str()
+            .unwrap()
+            .contains("times 2")
+    );
+    // As m-main at A: 0.752 EUR at the logged tokens, twice that with the factor 2.
+    close(
+        &row(&e["provider_model"], "m-main", "baseline")["eur"],
+        1.504,
+    );
+    assert_eq!(
+        row(&e["provider_model"], "m-main", "baseline")["tokens"]["fresh"],
+        6000
+    );
+}
+
+#[test]
+fn scenario_is_reproducible_and_needs_its_own_kind_of_call() {
+    let a = scn("scn-repro-a");
+    let b = scn("scn-repro-b");
+    assert_eq!((&a.a, &a.b), (&b.a, &b.b));
+    let args = ["--json", "--scenario-model", "m-main", "--scenario-prices"];
+    let first = a.run(&[args[0], args[1], args[2], args[3], &a.b]);
+    let second = b.run(&[args[0], args[1], args[2], args[3], &b.b]);
+    assert!(first.status.success());
+    assert_eq!(
+        first.stdout, second.stdout,
+        "same logs and snapshots, same JSON"
+    );
+    for args in [
+        &["--scenario"][..],
+        &["--scenario", "--scenario-model", "m-main", "--since", "7d"],
+        &["--scenario", "--scenario-model", "m-main", "--project", "x"],
+        &["--scenario-model", "m-main"],
+        &["--scenario", "--token-factor", "0"],
+        &["--scenario", "--token-factor", "x"],
+        &["--scenario", "--scenario-model", ""],
+        &["--scenario", "--scenario-model", "m-main,"],
+        &["--token-factor", "1.3"],
+        &["--scenario", "--scenario-model", "m-main", "--save-daily"],
+    ] {
+        let out = in_store(&a.store, "scenario", args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    // A snapshot that does not exist is named before any log is read.
+    let out = a.run(&[
+        "--scenario-model",
+        "m-main",
+        "--scenario-prices",
+        "nosuchsnapshot",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--scenario-prices"));
+}
+
+#[test]
+fn documented_scenario_fields_equal_the_real_ones() {
+    let s = scn("scn-doc");
+    let out = s.run(&[
+        "--json",
+        "--scenario-prices",
+        &s.b,
+        "--scenario-model",
+        "m-main,m-local",
+        "--cache-hit",
+        "100",
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let documented: std::collections::BTreeMap<_, _> = documented_fields()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("sources[].scenario"))
+        .collect();
+    assert_eq!(
+        documented.len(),
+        16,
+        "the doc lists the scenario objects: {:?}",
         documented.keys()
     );
     for (path, fields) in &documented {

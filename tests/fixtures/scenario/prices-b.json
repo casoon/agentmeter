@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "retrieved_at": "2026-11-01",
+  "source": "synthetic test prices, provider B (made up, not a price list)",
+  "currency": "EUR",
+  "fx": null,
+  "entries": [
+    {
+      "model": "m-main",
+      "origin": "manual",
+      "quality": "listed",
+      "source": "synthetic",
+      "retrieved_at": "2026-11-01",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": {
+        "input": 3,
+        "output": 12,
+        "cache_read": 0.3,
+        "cache_write_5m": 3.75,
+        "cache_write_1h": 6
+      }
+    },
+    {
+      "model": "m-local",
+      "origin": "manual",
+      "quality": "assumed",
+      "source": "synthetic",
+      "retrieved_at": "2026-11-01",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": {
+        "input": 0.1,
+        "output": 0.2,
+        "cache_read": 0.01,
+        "cache_write_5m": 0.1,
+        "cache_write_1h": 0.1
+      }
+    }
+  ]
+}

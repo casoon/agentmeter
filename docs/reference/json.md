@@ -45,6 +45,7 @@ list under it names every field of that object. The tests compare these lists wi
 - `retention` — only with `--retention`: how long the agent keeps transcripts (Claude Code `cleanupPeriodDays`) and whether the oldest request is close to it.
 - `budget` — only with `--budget`: the month's usage priced with your own price table, as an estimate (below).
 - `economics` — only with `--economics`: cost per token class, plan history and list-price equivalent, break-even with range, cache what-if, model-switch cost and the reconciliation with the tool's own cost estimate (below).
+- `scenario` — only with `--scenario`: price scenarios on the month's historical tokens, not evidence of performance (below).
 - `ai_report` — only with `--ai-report`: the compact diagnosis report for an AI reader (below).
 
 ### `sources[].data_quality`
@@ -1641,3 +1642,169 @@ Only with `--economics`; see [Economics](../economics/). Every amount in EUR is 
 - `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
 - `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
 - `kind` — what the amount is: `reconstructed`, `list_price_equivalent`, `declared` or `scenario`; amounts of different kinds are never added.
+
+### Scenarios
+
+Only with `--scenario`; see [Scenarios](../scenarios/). A price scenario is not evidence of performance: it says what the same tokens would cost at other prices, nothing about whether another model or provider does the same work. Every amount carries `eur`, `kind` and `completeness`; the kind of a scenario is always `scenario`, the baseline's is `reconstructed`, and they are never added. A row has a difference to the baseline only when both sides are completely priced; otherwise `comparable` is `false` and `not_comparable_reason` says why. A price that is missing makes a figure a lower bound or `null`, never 0. `provider_model` and `subagents` have the same layout; the objects below `provider_model` are the same below `subagents`, where every row also has a `hypothesis`.
+
+### `sources[].scenario`
+
+- `assumptions` — the prices, token volume, cache treatment and currency the rows rest on.
+- `days_in_month` — length of the month in days.
+- `month` — the month, `YYYY-MM` (UTC).
+- `not_determinable` — what a price scenario cannot say.
+- `notice` — says what the figures are and are not, including that they are not evidence of performance.
+- `provider_model` — every request of the month priced as the model that ran it at another book's prices, and as other models.
+- `state` — `in_progress` or `complete`.
+- `subagents` — only the sub-agent requests, priced as another model; each row a hypothesis.
+
+### `sources[].scenario.assumptions`
+
+- `cache` — how the cache is treated: as observed, with the hit rates of `--cache-hit` as extra columns.
+- `currency` — how every amount gets to EUR: the rate stored in its own book.
+- `items` — all assumptions as sentences; never empty.
+- `prices` — the price books of the run (the baseline and each `--scenario-prices`).
+- `speed_and_region` — what happens to the logged `speed` and region of a request priced as another model.
+- `token_factor` — the factor applied to every token class of the scenario rows; 1 is no adjustment.
+- `token_factor_note` — what the factor stands for and, at 1, the tokenizer difference it can show.
+- `tokens` — the token volume priced: as logged, or the logged tokens times the factor.
+
+### `sources[].scenario.assumptions.prices[]`
+
+- `age_days` — days since `as_of`.
+- `as_of` — the day the book as a whole was read from its source.
+- `currency` — currency of the book.
+- `fx` — the exchange rate to EUR, or `null` for EUR or without one.
+- `id` — `baseline`, `alt-1`, `alt-2`, ... in the order of `--scenario-prices`; rows name it in `prices`.
+- `role` — `baseline` or `alternative`.
+- `sha256` — the snapshot's hash, or `null` for the table of `agentmeter.toml`.
+- `snapshot_id` — the snapshot's id, or `null`.
+- `source` — where the prices come from.
+- `stale` — `true` when the book or a price used from it is older than `stale_after_days` or dated in the future.
+- `stale_after_days` — the limit.
+- `validity_unknown` — `true` when a price used from this book names no validity window.
+
+### `sources[].scenario.assumptions.prices[].fx`
+
+- `date` — date of the rate.
+- `from` — currency.
+- `kind` — who stated it.
+- `rate` — EUR per unit.
+- `source` — where it comes from.
+- `to` — `EUR`.
+
+### `sources[].scenario.not_determinable[]`
+
+- `reason` — why it cannot be said.
+- `topic` — what it is about.
+
+### `sources[].scenario.provider_model`
+
+- `available` — `false` when there is nothing to price (no requests, no sub-agent requests, or no `--scenario-model` for the sub-agent section); then `reason` says why.
+- `baseline` — the requests as run, at the prices of the baseline book; `null` when not available.
+- `caveats` — what the rows cannot say, as sentences; never empty when available.
+- `reason` — why not available, or `null`.
+- `rows` — the scenarios, one per combination of model and price book.
+
+### `sources[].scenario.provider_model.baseline`
+
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — `scenario` for every row and hit rate; `reconstructed` for a baseline. Amounts of different kinds are never added, and no field sums scenarios.
+- `prices_used` — the price entries used, each with its provenance.
+- `requests` — requests priced.
+- `tokens` — their tokens, as logged.
+- `unpriced` — usage that has no price, per model and reason; empty when everything is priced.
+
+### `sources[].scenario.provider_model.baseline.prices_used[]`
+
+- `entry` — the `model` of the price entry used, which may end in `*`.
+- `as_of` — the day the price was read from its source; the same value as `retrieved_at`.
+- `source` — the source of the entry.
+- `age_days` — days between `as_of` and today.
+- `origin` — where the price came into the file: `manual`, `provider_page`, `openrouter_api`, `litellm_json` or `derived`.
+- `quality` — `listed`, `aggregator`, `derived` or `assumed` (your own assumption, e.g. the cost rate of a local model).
+- `retrieved_at` — the day the price was read from its source.
+- `valid_from` — the first day the source says the price holds, or `null`: unknown, not unlimited.
+- `valid_to` — the last day, or `null`.
+- `valid_status` — `in_window` or `unknown` (the entry names no window; the price is that of the day it was read).
+
+### `sources[].scenario.provider_model.baseline.tokens`
+
+- `cache_read` — cache reads.
+- `cache_write_1h` — cache writes, 1 hour lifetime.
+- `cache_write_5m` — cache writes, 5 minute lifetime.
+- `fresh` — fresh input.
+- `output` — output, thinking included.
+- `requests` — requests.
+
+### `sources[].scenario.provider_model.rows[]`
+
+- `by_hit_rate` — the same row at the hit rates of `--cache-hit`; empty without it.
+- `change` — `same_models_other_prices` (every request priced as the model that ran it, with this book's prices) or `other_model` (every request priced as `model`).
+- `completeness` — `exact`, `lower_bound` (some usage has no price, so the amount is at least this much) or `unknown` (`eur` is `null`).
+- `eur` — the amount in EUR, rounded to 8 decimals, or `null` when nothing could be priced (never 0 for missing prices).
+- `kind` — `scenario`. Amounts of different kinds are never added.
+- `comparable` — `true` when both this row and the baseline are completely priced.
+- `delta_vs_baseline_eur` — `eur` minus the baseline's, only when `comparable`, else `null`.
+- `hypothesis` — only on sub-agent rows, else `null`.
+- `label` — the row in words.
+- `model` — the model the tokens are priced as, or `null` for `same_models_other_prices`.
+- `not_comparable_reason` — why there is no difference, or `null`.
+- `notes` — what was assumed for this row, e.g. requests priced at standard rates.
+- `prices` — the `id` of the book in `assumptions.prices`.
+- `prices_used` — the price entries used, each with its provenance.
+- `requests` — requests priced.
+- `tokens` — the tokens as priced: the logged ones times the token factor.
+- `unpriced` — usage that has no price, per model and reason.
+
+### `sources[].scenario.provider_model.rows[].by_hit_rate[]`
+
+- `completeness` — as above.
+- `delta_vs_baseline_eur` — `eur` minus the baseline's when both are completely priced, else `null`.
+- `eur` — as above.
+- `hit_rate_pct` — the share of the prompt tokens assumed to be cache reads.
+- `kind` — `scenario`.
+- `read_tokens` — cache reads at this level.
+
+### `sources[].scenario.provider_model.rows[].prices_used[]`
+
+- `entry` — the `model` of the price entry used, which may end in `*`.
+- `as_of` — the day the price was read from its source; the same value as `retrieved_at`.
+- `source` — the source of the entry.
+- `age_days` — days between `as_of` and today.
+- `origin` — where the price came into the file: `manual`, `provider_page`, `openrouter_api`, `litellm_json` or `derived`.
+- `quality` — `listed`, `aggregator`, `derived` or `assumed` (your own assumption, e.g. the cost rate of a local model).
+- `retrieved_at` — the day the price was read from its source.
+- `valid_from` — the first day the source says the price holds, or `null`: unknown, not unlimited.
+- `valid_to` — the last day, or `null`.
+- `valid_status` — `in_window` or `unknown` (the entry names no window; the price is that of the day it was read).
+
+### `sources[].scenario.provider_model.rows[].tokens`
+
+- `cache_read` — cache reads.
+- `cache_write_1h` — cache writes, 1 hour lifetime.
+- `cache_write_5m` — cache writes, 5 minute lifetime.
+- `fresh` — fresh input.
+- `output` — output, thinking included.
+- `requests` — requests.
+
+### `sources[].scenario.provider_model.rows[].unpriced[]`
+
+- `model` — the model, or `(all models)` when no exchange rate is stored.
+- `reason` — `no price`, `no price valid on the days of use`, what the entry lacks or the missing exchange rate.
+- `requests` — requests affected.
+
+### `sources[].scenario.subagents`
+
+- `available` — `false` when there is nothing to price (no requests, no sub-agent requests, or no `--scenario-model` for the sub-agent section); then `reason` says why.
+- `baseline` — the requests as run, at the prices of the baseline book; `null` when not available.
+- `caveats` — what the rows cannot say, as sentences; never empty when available.
+- `reason` — why not available, or `null`.
+- `rows` — the scenarios, one per combination of model and price book.
+
+### `sources[].scenario.subagents.rows[].hypothesis`
+
+- `falsified_if` — what would show the hypothesis wrong.
+- `statement` — the hypothesis: tasks like the logged ones could run on the model at the cost shown without a worse result.
+- `test` — the experiment that would test it, with a minimum group size.

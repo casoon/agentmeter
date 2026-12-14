@@ -20,6 +20,7 @@ behaviour.
 - **CLI:** `--budget` prices prompt-size tiers (Haiku 5.5 above 100,000 tokens), fast mode and region where the snapshot names them, and every price in the report carries `origin`, `quality`, `retrieved_at` and its validity window; a missing class, tier, modifier or exchange rate makes the figure a lower bound, never 0.
 - **CLI:** the data-quality block shows Claude Code's own cost estimate (`cost-state`), marked as estimated by the tool, apart from agentmeter's figures, plus counts of `speed`, `inference_geo` and web searches; no price changes. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
 - **CLI:** `--economics` shows a month's cost per token class, your plan history (`[[plan]]` in `agentmeter.toml`, prorated by day) with the API list-price equivalent apart from what you declared, a break-even with range and assumptions (the quota is not local), cache hit rate scenarios, model-switch cost and a comparison with Claude Code's own `cost-state` estimate. Every amount carries its kind and completeness. Details: [Economics](https://casoon.github.io/agentmeter/docs/reference/economics/).
+- **CLI:** `--scenario` prices a month's tokens again at other snapshots' prices, as other models, at other cache hit rates or with a token factor, and sub-agent requests as another model as a hypothesis. A price scenario, not evidence of performance; a missing price is never 0. Details: [Scenarios](https://casoon.github.io/agentmeter/docs/reference/scenarios/).
 
 ### Changed
 

@@ -136,7 +136,7 @@ const BUNDLE_COMPARE_DAYS: i64 = 7;
 /// Values `--report` accepts, for the error message.
 const REPORTS: &str = "overview, changes, waste, start or ai";
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Options {
     /// The report asked for with `--report`; its analyses are switched on in the fields below.
     pub report: Option<Bundle>,
@@ -183,9 +183,20 @@ pub struct Options {
     /// What a month of usage is worth at list prices, in cost components, against the declared
     /// plan history, with cache what-ifs, model-switch cost and a check against `cost-state`.
     pub economics: bool,
-    /// Cache hit rates in percent for the what-if of `--economics`; empty = the default levels.
+    /// Cache hit rates in percent for the what-if of `--economics` and the rows of `--scenario`;
+    /// empty = the default levels for `--economics`, none for `--scenario`.
     pub cache_hit: Vec<u32>,
-    /// The month `--budget` and `--economics` cover (`YYYY-MM`); the current one when `None`.
+    /// Price scenarios on the month's historical tokens: other models, other price books, other
+    /// cache hit rates, a token factor. Not evidence of performance.
+    pub scenario: bool,
+    /// The models `--scenario` prices the tokens as.
+    pub scenario_model: Vec<String>,
+    /// More price snapshots (files or ids) `--scenario` prices the tokens with.
+    pub scenario_prices: Vec<String>,
+    /// Multiplies every token class of the scenario rows; `None` = 1, no adjustment.
+    pub token_factor: Option<f64>,
+    /// The month `--budget`, `--economics` and `--scenario` cover (`YYYY-MM`); the current one
+    /// when `None`.
     pub month: Option<(i64, i64)>,
     /// The `agentmeter.toml` to read instead of the default places.
     pub config: Option<String>,
@@ -242,7 +253,7 @@ pub enum CaptureAction {
 
 // One value per run: the size of the options does not matter.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Invocation {
     Run(Options),
     Help,
@@ -260,6 +271,12 @@ fn parse_levels(value: &str) -> Option<Vec<u32>> {
     levels.sort_unstable();
     levels.dedup();
     (!levels.is_empty()).then_some(levels)
+}
+
+/// A comma-separated list of names without blanks; `None` when empty or an item is empty.
+fn parse_names(value: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = value.split(',').map(|n| n.trim().to_owned()).collect();
+    (!names.is_empty() && names.iter().all(|n| !n.is_empty())).then_some(names)
 }
 
 fn parse_since(value: &str) -> Option<Since> {
@@ -343,6 +360,35 @@ where
                 None => {
                     return Invocation::Error(
                         "--cache-hit needs percentages like 50,80,95".to_owned(),
+                    );
+                }
+            },
+            "--scenario" => options.scenario = true,
+            "--scenario-model" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(names)) => options.scenario_model = names,
+                _ => {
+                    return Invocation::Error(
+                        "--scenario-model needs model names like claude-haiku-5-5,my-local"
+                            .to_owned(),
+                    );
+                }
+            },
+            "--scenario-prices" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(specs)) => options.scenario_prices = specs,
+                _ => {
+                    return Invocation::Error(
+                        "--scenario-prices needs snapshot ids or files like 1a2b3c,other.json"
+                            .to_owned(),
+                    );
+                }
+            },
+            "--token-factor" => match args.next().map(|v| v.parse::<f64>()) {
+                Some(Ok(f)) if f.is_finite() && (0.1..=10.0).contains(&f) => {
+                    options.token_factor = Some(f);
+                }
+                _ => {
+                    return Invocation::Error(
+                        "--token-factor needs a number from 0.1 to 10, like 1.3".to_owned(),
                     );
                 }
             },
@@ -525,6 +571,7 @@ where
         }
         let others = options.budget
             || options.economics
+            || options.scenario
             || options.save_daily
             || options.prices.is_some()
             || options.since.is_some()
@@ -587,25 +634,49 @@ where
         );
     }
     if (options.month.is_some() || options.config.is_some())
-        && !(options.budget || options.economics)
+        && !(options.budget || options.economics || options.scenario)
     {
-        return Invocation::Error("--month and --config need --budget or --economics".to_owned());
+        return Invocation::Error(
+            "--month and --config need --budget, --economics or --scenario".to_owned(),
+        );
     }
-    if (options.budget || options.economics)
+    if (options.budget || options.economics || options.scenario)
         && (options.since.is_some() || options.project.is_some())
     {
         return Invocation::Error(
-            "--budget and --economics cover a whole month of every project; they do not combine \
-             with --since or --project (use --month)"
+            "--budget, --economics and --scenario cover a whole month of every project; they do \
+             not combine with --since or --project (use --month)"
                 .to_owned(),
         );
     }
-    if !options.cache_hit.is_empty() && !options.economics {
-        return Invocation::Error("--cache-hit needs --economics".to_owned());
+    if !options.cache_hit.is_empty() && !(options.economics || options.scenario) {
+        return Invocation::Error("--cache-hit needs --economics or --scenario".to_owned());
+    }
+    if !options.scenario
+        && (!options.scenario_model.is_empty()
+            || !options.scenario_prices.is_empty()
+            || options.token_factor.is_some())
+    {
+        return Invocation::Error(
+            "--scenario-model, --scenario-prices and --token-factor need --scenario".to_owned(),
+        );
+    }
+    if options.scenario
+        && options.scenario_model.is_empty()
+        && options.scenario_prices.is_empty()
+        && options.cache_hit.is_empty()
+        && options.token_factor.is_none()
+    {
+        return Invocation::Error(
+            "--scenario needs something to change: --scenario-model, --scenario-prices, \
+             --cache-hit or --token-factor"
+                .to_owned(),
+        );
     }
     if options.save_daily
         && (options.budget
             || options.economics
+            || options.scenario
             || options.prices.is_some()
             || options.since.is_some()
             || options.project.is_some()
@@ -613,7 +684,7 @@ where
     {
         return Invocation::Error(
             "--save-daily writes every day the logs hold, alone: it does not combine with \
-             --budget, --economics, --prices, --since, --project or the capture options"
+             --budget, --economics, --scenario, --prices, --since, --project or the capture options"
                 .to_owned(),
         );
     }
@@ -641,6 +712,7 @@ where
         || options.changed_on.is_some()
         || options.budget
         || options.economics
+        || options.scenario
         || options.save_daily
         || importing
         || options.prices_diff.is_some()
@@ -776,9 +848,27 @@ Options:
                          equivalent, declared, scenario, estimated by the tool) and how
                          complete it is. No network; reads the logs only, not the daily file.
       --cache-hit <list> Hit rates in percent for the --economics what-if, like 50,80,95
-                         (default 50,70,90,95).
-      --month <YYYY-MM>  The month --budget and --economics cover.
-      --config <file>    The agentmeter.toml for --budget and --economics; else ./agentmeter.toml, else
+                         (default 50,70,90,95), and for the rows of --scenario (default none).
+      --scenario         Price scenarios on the month's historical tokens, from the same
+                         logs and price book as --economics: what the same tokens would cost
+                         at the prices of other models or price snapshots, at other cache hit
+                         rates or with more tokens. Not evidence of performance: it does not
+                         say another model does the same work or counts the same tokens; no
+                         ranking, no recommendation. Needs one of the options below (or
+                         --cache-hit). Sub-agent requests priced as another model carry a
+                         hypothesis and their disadvantages. Every amount is a scenario;
+                         a missing price makes a row a lower bound or not comparable, never 0.
+      --scenario-model <list>
+                         Models the tokens are priced as, like claude-haiku-5-5,my-local; a
+                         name the book has no price for is not comparable. For a local model
+                         write its price into the book (agentmeter.toml or a snapshot).
+      --scenario-prices <list>
+                         More price snapshots (ids or files) to price with: the same models
+                         at another provider's prices, and --scenario-model in each book.
+      --token-factor <x> Multiplies every token class of the scenario rows (0.1 to 10,
+                         default 1 = as logged), e.g. 1.3 for a tokenizer that counts more.
+      --month <YYYY-MM>  The month --budget, --economics and --scenario cover.
+      --config <file>    The agentmeter.toml for --budget, --economics and --scenario; else ./agentmeter.toml, else
                          $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
                          ~/.config/agentmeter/agentmeter.toml.
       --save-daily       Write the token counts per UTC day and model of every source to

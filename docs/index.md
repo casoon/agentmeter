@@ -40,6 +40,9 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--prices-import`, `--prices`, `--prices-diff`: price snapshots from a file you downloaded, named
   by hash, so every price in a report shows its origin, date and validity. See
   [Price snapshots](reference/prices/).
+- `--scenario`: what the same tokens of a month would cost at the prices of other snapshots, as
+  other models, at other cache hit rates or with more tokens; sub-agents as another model as a
+  hypothesis. A price scenario, not evidence of performance. See [Scenarios](reference/scenarios/).
 - `--tool-calls`: repeated reads of the same file area, identical failed calls, very large outputs.
 - `--instructions <dir>`: the instruction files that apply to a directory, with size and load state.
 - `--skills`: installed Claude Code skills that were called, and those that were not observed.

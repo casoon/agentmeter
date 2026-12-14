@@ -93,6 +93,8 @@ pub struct Analysis {
     pub budget: Option<agentmeter_core::budget::BudgetReport>,
     /// What `--economics` reconstructed.
     pub economics: Option<agentmeter_core::economics::EconomicsReport>,
+    /// What `--scenario` priced.
+    pub scenario: Option<agentmeter_core::scenario::ScenarioReport>,
     /// What `--ai-report` condensed from the analyses above.
     pub ai_report: Option<agentmeter_core::ai_report::AiReport>,
 }
@@ -207,6 +209,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         instructions: None,
         budget: None,
         economics: None,
+        scenario: None,
         ai_report: None,
         compare: options.compare.map(|days| {
             let (earlier, later) = agentmeter_core::compare::windows_before(now_ms, days);
@@ -380,11 +383,13 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return ExitCode::from(2);
     }
     // The price table is read first: a wrong one should not cost a read of all logs.
-    let budget_setup = if options.budget || options.economics {
+    let budget_setup = if options.budget || options.economics || options.scenario {
         match budget::setup(options, now_ms) {
             Ok(setup) => Some(setup),
             Err(e) => {
-                let flag = if options.economics {
+                let flag = if options.scenario {
+                    "--scenario"
+                } else if options.economics {
                     "--economics"
                 } else {
                     "--budget"
@@ -481,6 +486,18 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     for (a, e) in analyses.iter_mut().zip(economics) {
         a.economics = e;
     }
+    for (a, s) in analyses.iter_mut().zip(&sources) {
+        a.scenario = match &budget_setup {
+            Some(setup) if options.scenario => match budget::scenario(s, setup, options, now_ms) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    eprintln!("agentmeter: --scenario: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => None,
+        };
+    }
     if let Some(name) = &options.project
         && instructions_dir.is_none()
         && sources.iter().all(|s| s.dataset.requests.is_empty())
@@ -568,6 +585,7 @@ pub fn report<'a>(
         retention: a.retention.as_ref(),
         budget: a.budget.as_ref(),
         economics: a.economics.as_ref(),
+        scenario: a.scenario.as_ref(),
         ai_report: a.ai_report.as_ref(),
     }
 }
@@ -592,6 +610,7 @@ fn ai_report(
         (options.retention, "retention"),
         (options.budget, "budget"),
         (options.economics, "economics"),
+        (options.scenario, "scenario"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
