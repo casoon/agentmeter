@@ -56,6 +56,19 @@ Location: `~/.claude/projects/<project>/<session>.jsonl`, sub-agents in `subagen
   shows for one is not verified. A skill the user starts with `/name` appears as a command tag
   in the prompt text, which is not read, so it is not counted.
 
+### Read cache
+
+Log files are read on several threads. What a read takes from each file (the metadata above:
+ids, timestamps, models, token counts, session ids, working directory, entrypoint, version,
+compaction sizes, `cost-state` figures, never prompt, response or tool text) is kept per log file
+in `<data dir>/cache/claude/<hash of the log path>.json`, data dir as for captures. An entry is
+used only while agentmeter's version, the log's path, length and modification time match;
+otherwise the log is read again and the entry rewritten, and entries of logs that no longer exist
+are removed after a read. A damaged entry is read again, never an error, and the result is the
+same with or without the cache. `.meta.json` files are always read afresh. `--tool-calls` and
+`--skills` read every log afresh and neither use nor write the cache; `--no-cache` does the same
+for any report. Deleting the directory is safe. The logs are only read; Codex logs are not cached.
+
 ## Codex CLI
 
 Location: `~/.codex/sessions/` and `~/.codex/archived_sessions/`.

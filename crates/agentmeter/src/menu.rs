@@ -330,7 +330,8 @@ pub fn run(mut sources: Vec<Source>, now_ms: i64) -> ExitCode {
             Ok(Outcome::Selected(id)) => {
                 let options = row_options(&id, wanted, period);
                 if (options.tool_calls || options.skills) && !with_tools {
-                    sources = read_sources_with(Tool::All, true);
+                    // Tool calls are read afresh; the cache is not used for them.
+                    sources = read_sources_with(Tool::All, true, false);
                     with_tools = true;
                 }
                 if options.report == Some(Bundle::Start)

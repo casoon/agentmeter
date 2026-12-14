@@ -213,6 +213,8 @@ pub struct Options {
     pub prices_diff: Option<(String, String)>,
     /// Print the compact diagnosis report for an AI reader; implies findings.
     pub ai_report: bool,
+    /// Read every Claude Code log afresh, without reading or writing the read cache.
+    pub no_cache: bool,
     /// Findings the AI report keeps.
     pub ai_report_max: Option<usize>,
 }
@@ -326,6 +328,7 @@ where
                 options.findings = true;
             }
             "--tool-calls" => options.tool_calls = true,
+            "--no-cache" => options.no_cache = true,
             "--transitions" => options.transitions = true,
             "--compare" => match args.next() {
                 Some(value) => match parse_since(&value) {
@@ -926,6 +929,9 @@ Options:
                          full output instead.
       --ai-report-max <n>
                          Findings the AI report keeps, 1 to 20 (default 3).
+      --no-cache         Read every Claude Code log afresh, without the read cache
+                         (<data dir>/cache/claude: per log file the metadata already read,
+                         never message content; safe to delete)
       --json             Print JSON instead of text (schema: docs/reference/json.md)
       --renderreport     Print a request for `renderreport render` instead of text, to make a
                          PDF: agentmeter --renderreport | renderreport render - -o usage.pdf

@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **Claude Code:** the metadata read from each log is cached in `<data dir>/cache/claude/` and reused while the log is unchanged; `--no-cache` reads without it. Details: [Log formats](https://casoon.github.io/agentmeter/docs/reference/log-formats/#read-cache).
+
 ### Changed
 
 - **Claude Code:** log files are read on several threads and applied in file order, so reading many logs takes a fraction of the time; the result is the same as before.

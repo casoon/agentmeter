@@ -136,16 +136,23 @@ fn with_progress<T>(
 }
 
 pub fn read_sources(tool: Tool) -> Vec<Source> {
-    read_sources_with(tool, false)
+    read_sources_with(tool, false, true)
 }
 
-pub fn read_sources_with(tool: Tool, tool_calls: bool) -> Vec<Source> {
+/// Reads the logs of `tool`; with `cache`, Claude Code logs go through the read cache in the
+/// data dir (never with `tool_calls`).
+pub fn read_sources_with(tool: Tool, tool_calls: bool, cache: bool) -> Vec<Source> {
     let mut sources = Vec::new();
     if matches!(tool, Tool::All | Tool::Claude) {
         let dirs = agentmeter_claude::config_dirs();
         let places = dirs.iter().map(|d| d.join("projects")).collect();
+        let cache_dir = captures::data_dir()
+            .filter(|_| cache)
+            .map(|d| d.join("cache").join("claude"));
         let (dataset, tools) = with_progress("Claude Code", tool_calls, |progress| {
-            agentmeter_claude::read_with_progress(&dirs, tool_calls, progress)
+            let (dataset, tools, _) =
+                agentmeter_claude::read_cached(&dirs, tool_calls, cache_dir.as_deref(), progress);
+            (dataset, tools)
         });
         sources.push(Source {
             tool: "claude",
@@ -426,12 +433,13 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         other => other,
     };
     let with_tools = options.tool_calls || options.skills;
-    let mut sources = read_sources_with(options.tool, with_tools);
+    let cache = !options.no_cache;
+    let mut sources = read_sources_with(options.tool, with_tools, cache);
     // A file scan needs no logs: the sources are the agents asked for.
     if instructions_dir.is_some() && options.tool == Tool::All {
-        sources = read_sources_with(Tool::Claude, with_tools)
+        sources = read_sources_with(Tool::Claude, with_tools, cache)
             .into_iter()
-            .chain(read_sources_with(Tool::Codex, with_tools))
+            .chain(read_sources_with(Tool::Codex, with_tools, cache))
             .collect();
     }
     if instructions_dir.is_none()

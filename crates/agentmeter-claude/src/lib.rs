@@ -7,6 +7,7 @@
 //! that are not known are counted in [`ReadStats`], never fatal. Only usage fields are read;
 //! message content is skipped without being parsed.
 
+mod cache;
 pub mod instructions;
 pub mod probe;
 mod raw;
@@ -23,6 +24,7 @@ use raw::{
     RawAgentMeta, RawAgentResult, RawAttachment, RawBlock, RawCompact, RawLine, RawMessage,
     RawRunUsage, RawToolMessage, ToolContent,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -100,6 +102,21 @@ pub fn read_with_progress(
     tools: bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> (Dataset, ToolData) {
+    let (dataset, tool_data, _) = read_cached(config_dirs, tools, None, progress);
+    (dataset, tool_data)
+}
+
+/// Like [`read_with_progress`], with the records of each log file kept in `cache_dir` (one
+/// file per log) and taken from there while the log's length and modification time are
+/// unchanged. The cache holds metadata only and is used only without `tools`; with `tools`, or
+/// without a directory, every file is read. The result is the same either way.
+pub fn read_cached(
+    config_dirs: &[PathBuf],
+    tools: bool,
+    cache_dir: Option<&Path>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> (Dataset, ToolData, CacheStats) {
+    let cache = cache_dir.filter(|_| !tools).map(cache::Cache::open);
     let mut reader = Reader::default();
     let mut jobs = VecDeque::new();
     let mut plan = Vec::new();
@@ -133,7 +150,7 @@ pub fn read_with_progress(
     progress(done, total);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| work_queue(&queue, &moved, tools));
+            scope.spawn(|| work_queue(&queue, &moved, tools, cache.as_ref()));
         }
         for (projects, path, receiver) in plan {
             // A worker that panicked drops its sender; the scope passes the panic on.
@@ -146,8 +163,20 @@ pub fn read_with_progress(
             progress(done, total);
         }
     });
+    let stats = cache.map_or_else(CacheStats::default, cache::Cache::finish);
     let tool_data = reader.tool_data();
-    (reader.finish(), tool_data)
+    (reader.finish(), tool_data, stats)
+}
+
+/// What the cache did in one read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Log files whose records came from the cache.
+    pub hits: u64,
+    /// Log files read and written to the cache.
+    pub stored: u64,
+    /// Cache files removed because their log was not read in this run.
+    pub removed: u64,
 }
 
 /// Most threads that read log files at once.
@@ -165,7 +194,7 @@ struct Queue {
 
 /// Takes files off the queue until it is empty, never more than [`FILES_AHEAD`] before the file
 /// being applied.
-fn work_queue(queue: &Mutex<Queue>, moved: &Condvar, tools: bool) {
+fn work_queue(queue: &Mutex<Queue>, moved: &Condvar, tools: bool, cache: Option<&cache::Cache>) {
     loop {
         let (path, in_subagents, sender) = {
             let mut queue = queue.lock().expect("queue lock");
@@ -179,17 +208,28 @@ fn work_queue(queue: &Mutex<Queue>, moved: &Condvar, tools: bool) {
             job
         };
         // A send fails only when the reader has gone; the result is not needed then.
-        let _ = sender.send(read_file(&path, in_subagents, tools));
+        let _ = sender.send(read_file(&path, in_subagents, tools, cache));
     }
 }
 
 /// One log file as the apply stage needs it; `None` when it cannot be opened.
-fn read_file(path: &Path, in_subagents: bool, tools: bool) -> Option<FileRead> {
+fn read_file(
+    path: &Path,
+    in_subagents: bool,
+    tools: bool,
+    cache: Option<&cache::Cache>,
+) -> Option<FileRead> {
     let file = File::open(path).ok()?;
     let file_stem = path
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let records = extract(file, &file_stem, in_subagents, tools);
+    let records = match cache {
+        Some(cache) => cache.get_or_extract(path, in_subagents, file, |file| {
+            extract(file, &file_stem, in_subagents, false)
+        }),
+        None => extract(file, &file_stem, in_subagents, tools),
+    };
+    // Not cached: tiny, and may change without the log changing.
     let meta = in_subagents.then(|| read_agent_meta(path));
     Some(FileRead { records, meta })
 }
@@ -226,8 +266,8 @@ struct FileRead {
 
 /// What one log file holds for the reader, in line order, built without any state shared
 /// between files. Metadata only: ids, times, models, token counts, sizes, never message
-/// content, except for the tool calls of `--tool-calls`.
-#[derive(Default)]
+/// content. The tool calls (`--tool-calls`) are the exception and are never cached.
+#[derive(Default, Serialize, Deserialize)]
 struct Records {
     lines: u64,
     skipped_lines: u64,
@@ -249,17 +289,27 @@ struct Records {
     /// `entrypoint` and `cwd` of the first line that has them.
     entrypoint: Option<String>,
     cwd: Option<String>,
+    /// Usage lines, copies of one response (message id, request id) merged into the best one at
+    /// the place of the first; a copy elsewhere is merged when the file is applied.
     usages: Vec<Usage>,
+    /// Copies merged in this file.
+    duplicates_merged: u64,
     cache_misses: Vec<(String, String, Option<u64>)>,
     compactions: Vec<CompactionRecord>,
     /// (agent, end, duration) of finished agent runs.
     agent_runs: Vec<(Option<String>, i64, u64)>,
     cost_states: Vec<CostStateRecord>,
+    #[serde(skip)]
     tool_calls: Vec<ToolEvent>,
+    #[serde(skip)]
     tool_results: Vec<(String, ToolStatus, Option<u64>)>,
+    /// Where each (message id, request id) stands in `usages`; only while the file is read.
+    #[serde(skip)]
+    usage_at: HashMap<(String, String), usize>,
 }
 
 /// A usage line as a [`Request`] without project and source, which the file's place gives.
+#[derive(Serialize, Deserialize)]
 struct Usage {
     session: String,
     message_id: String,
@@ -272,12 +322,26 @@ struct Usage {
     cache_write_5m: u64,
     cache_write_1h: u64,
     output: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     thinking: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     inference_geo: Option<String>,
     web_search: u64,
 }
 
+impl Usage {
+    /// The order of [`token_sum`] with the main conversation first: which copy is the best.
+    fn rank(&self) -> (bool, u64) {
+        (
+            !self.sub,
+            self.fresh + self.cache_read + self.cache_write_5m + self.cache_write_1h + self.output,
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct CompactionRecord {
     session: String,
     event_id: String,
@@ -288,6 +352,7 @@ struct CompactionRecord {
 }
 
 /// One `cost-state` line, missing figures as zero.
+#[derive(Serialize, Deserialize)]
 struct CostStateRecord {
     session: String,
     unknown_model_cost: bool,
@@ -297,8 +362,10 @@ struct CostStateRecord {
     models: Vec<(String, ModelCostRecord)>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct ModelCostRecord {
-    cost_usd: f64,
+    /// The cost as the bits of the `f64`, so that it reads back exactly.
+    cost_bits: u64,
     input: u64,
     output: u64,
     cache_read: u64,
@@ -415,7 +482,7 @@ impl Records {
                     (
                         model.clone(),
                         ModelCostRecord {
-                            cost_usd: usage.cost_usd.unwrap_or(0.0),
+                            cost_bits: usage.cost_usd.unwrap_or(0.0).to_bits(),
                             input: usage.input.unwrap_or(0),
                             output: usage.output.unwrap_or(0),
                             cache_read: usage.cache_read.unwrap_or(0),
@@ -488,7 +555,7 @@ impl Records {
         } else {
             self.requests_flat_cache += 1;
         }
-        self.usages.push(Usage {
+        let usage = Usage {
             session,
             message_id: message.id.unwrap_or_default(),
             request_id: line.request_id.clone().unwrap_or_default(),
@@ -507,7 +574,26 @@ impl Records {
                 .server_tool_use
                 .and_then(|t| t.web_search_requests)
                 .unwrap_or(0),
-        });
+        };
+        if usage.message_id.is_empty() {
+            self.usages.push(usage);
+            return;
+        }
+        // The same choice as across files: the main conversation wins over a sub-agent copy,
+        // then the larger total, else the first.
+        let key = (usage.message_id.clone(), usage.request_id.clone());
+        match self.usage_at.get(&key) {
+            Some(&at) => {
+                self.duplicates_merged += 1;
+                if usage.rank() > self.usages[at].rank() {
+                    self.usages[at] = usage;
+                }
+            }
+            None => {
+                self.usage_at.insert(key, self.usages.len());
+                self.usages.push(usage);
+            }
+        }
     }
 
     /// `tool_use` blocks of an assistant line, in order; source, project and sequence number
@@ -742,6 +828,7 @@ impl Reader {
                 missed_tokens,
             });
         }
+        self.stats.duplicates_merged += records.duplicates_merged;
         for usage in records.usages {
             self.usage(usage, &project, source);
         }
@@ -839,7 +926,7 @@ impl Reader {
         }
         for (model, usage) in record.models {
             let at = state.by_model.entry(model).or_default();
-            at.cost_usd = at.cost_usd.max(usage.cost_usd);
+            at.cost_usd = at.cost_usd.max(f64::from_bits(usage.cost_bits));
             at.input = at.input.max(usage.input);
             at.output = at.output.max(usage.output);
             at.cache_read = at.cache_read.max(usage.cache_read);

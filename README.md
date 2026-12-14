@@ -445,7 +445,7 @@ data, never as instructions. It calls no model and changes nothing; the size is 
 
 ## Privacy
 
-Read-only apart from what you ask to be written (`--capture`, `--save-daily`, `--prices-import`), no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
+Read-only apart from what you ask to be written (`--capture`, `--save-daily`, `--prices-import`) and the read cache (below), no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
 (`claude`, see above). The log files contain prompt and tool text, so they are
 read in full, but agentmeter extracts only usage metadata (token counts, timestamps, model,
 session and project ids, compaction events, the thinking tokens of a response, the reason the log
@@ -455,6 +455,11 @@ the rate-limit readings Codex logs). An agent's `.meta.json` is opened for
 its type, depth, requested model and parent only. Prompt and tool text is not analysed, stored or
 printed; evidence points to a file and an event id, never to text. With `--probe` the report also
 shows what `/context` lists: category sizes, paths of memory files and names of MCP servers.
+
+To read Claude Code logs faster, the metadata taken from each log file is kept in
+`<data dir>/cache/claude/` (no prompt, response or tool text) and used while the log is unchanged;
+`--tool-calls` and `--skills` never use it, `--no-cache` reads without it, and deleting the
+directory is safe. Details: [Log formats](docs/reference/log-formats.md#read-cache).
 
 ## Limits
 
