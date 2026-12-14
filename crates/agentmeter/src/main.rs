@@ -240,7 +240,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         subagents: options.subagents.then(|| {
             // Tool calls read only for `--skills` do not feed the overlap check.
             let tools = source.tools.as_ref().filter(|_| options.tool_calls);
-            agentmeter_core::subagents::analyse(dataset, tools, since_ms)
+            agentmeter_core::subagents::analyse(dataset, tools, since_ms, prices::given())
         }),
         skills: None,
         compaction_causes: options.compaction_causes.then(|| {

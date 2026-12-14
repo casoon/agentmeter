@@ -10,6 +10,7 @@ behaviour.
 ### Added
 
 - **CLI:** `--subagents` groups agents by the type their log names (`agentType` of the agent's meta file) and shows type and recorded depth per agent; an agent another agent started is assigned to that parent where its log was read. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+- **CLI:** `--subagents` splits each agent type by the model its meta file asked for (alias, full id, `inherit`, none: unknown) and the model that ran, with an amount per row under `--prices` and a hint when agents with no model named run on a pricier model than most of their type. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
 - **CLI:** the summary shows the thinking share of the output where the log records it (Claude Code and Codex), and for Codex the rate-limit readings the log carries: peak and latest share per window, and how many windows reached 90 % and 100 %.
 - **CLI:** `cache-rebuild` and the data-quality block list the reason the Claude Code log gives for a missed cache, in the log's own labels; the cause of a rebuild is not changed by it.
 

@@ -390,6 +390,7 @@ and `notes` says so.
 - `roots` — the sessions that delegated, with input per direct and delegated use, busiest first.
 - `unassigned` — agents without a usable parent chain, with the fields of `roots[].children`.
 - `by_type` — agents grouped by the type the log names, largest input first; `null` when no agent log names one.
+- `model_hints` — types whose agents with no model named mostly ran on a pricier model than most of the type; empty without `--prices`.
 - `overlaps` — pairs of streams whose runs overlap in time, at most 20, those with the most shared files first.
 - `counterexamples` — what looks like the pattern but is not one, with numbers.
 - `notes` — limits of the view.
@@ -465,6 +466,7 @@ The same fields describe `delegated`, `totals.direct`, `totals.delegated`, `tota
 - `depth` — steps from the root session along named parents, 1 for a direct child; `null` when the chain does not reach a session.
 - `agent_type` — the kind of agent as the log names it (Claude Code: `agentType` of the agent's meta file, e.g. `Explore` or a custom agent's name); `null` when the log has none and for Codex.
 - `spawn_depth` — the depth the log itself records for the agent (`spawnDepth`); `null` when absent.
+- `requested_model` — the model named when the agent was started (Claude Code: `model` of the agent's meta file, as written: an alias such as `sonnet`, a full id or `inherit`); `null` when the file names none and for Codex. Not the model that ran, which is in `usage.models`.
 - `project` — project name.
 - `file` — the agent's log file, the evidence.
 - `first` — its first request.
@@ -480,6 +482,33 @@ The same fields describe `delegated`, `totals.direct`, `totals.delegated`, `tota
 - `agents_with_logged_run` — of those, agents with a logged run time.
 - `logged_run_ms` — their logged run times added up (waiting included; agents can run at once); `null` when none has one.
 - `usage` — their usage, with the fields of `roots[].direct`.
+- `by_model` — requested model against the model that ran, largest input first; see below.
+
+### `sources[].subagents.by_type[].by_model[]`
+
+Agents of one type that asked for the same model (or none) and ran on the same model. An agent that ran on several models is counted in each of them; the requests add up to those of the type. The meta file's format is not documented by Claude Code, and `CLAUDE_CODE_SUBAGENT_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, which take effect before the agent's definition, are not in the log.
+
+- `requested` — the model the meta file names, as written; `null` when it names none (unknown, never read as `inherit`).
+- `requested_kind` — `alias` (letters only, e.g. `sonnet`), `full_id` (`claude-...`), `inherit`, `other` or `unknown`. A full id may be a deliberate choice or an inherited model written out; the log does not tell.
+- `ran` — the model of the requests as the log names it; `unknown` for a request without one.
+- `agents` — agents of this group.
+- `requests` — their requests on that model.
+- `input` — their input: fresh, cache read and cache write.
+- `output` — their output tokens.
+- `eur` — with `--prices`: the priced part in EUR, per request with the entry valid on its day and its prompt-size tier; `null` without a snapshot or when nothing could be priced, never 0 for a missing price.
+- `lower_bound` — with `--prices`: `true` when some request has no price or lacks a rate (or an exchange rate), so `eur` is at least this much; `null` without a snapshot.
+
+### `sources[].subagents.model_hints[]`
+
+A type whose agents with no model named (`requested` is `null` or `inherit`) mostly ran on a model pricier than the one more than half of the type's agents ran on. Only with `--prices`: "pricier" means higher base input and output rates in the snapshot (tiers and modifiers ignored), and a model without a price is never pricier. Needs at least 3 agents without a model named, of which 10 % or more ran pricier (both thresholds uncalibrated). The hint says what ran, not that it is wrong. Without a snapshot the list is empty and a note says why.
+
+- `agent_type` — the type.
+- `agents` — agents of the type.
+- `agents_without_model` — of those, agents whose meta file names no model or `inherit`.
+- `pricier_agents` — of those, agents that mostly ran on a model pricier than `majority_model`.
+- `majority_model` — the model most requests of more than half of the type's agents ran on.
+- `majority_agents` — agents on that model.
+- `pricier_models` — the pricier models of those agents, agents per model.
 
 ### `sources[].subagents.overlaps[]`
 

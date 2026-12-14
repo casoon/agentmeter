@@ -536,6 +536,7 @@ impl Reader {
                 basis,
                 agent_type: None,
                 spawn_depth: None,
+                requested_model: None,
             });
         } else {
             let reason = if facts.foreign_meta || facts.forked {

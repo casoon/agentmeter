@@ -262,6 +262,25 @@ fn agent_meta_gives_type_depth_and_the_closer_parent() {
     // No meta file: nothing is claimed.
     let a4 = link("agent-a4");
     assert_eq!((a4.agent_type.as_deref(), a4.spawn_depth), (None, None));
+    assert_eq!(a4.requested_model, None);
+}
+
+#[test]
+fn agent_meta_gives_the_requested_model_as_written_and_nothing_when_missing() {
+    let d = load("epoch-agent-meta");
+    let requested = |name: &str| {
+        d.agent_links
+            .iter()
+            .find(|l| l.agent == name)
+            .unwrap()
+            .requested_model
+            .as_deref()
+    };
+    assert_eq!(requested("agent-a1"), Some("sonnet"));
+    assert_eq!(requested("agent-a2"), Some("claude-opus-5-5"));
+    assert_eq!(requested("agent-a3"), Some("inherit"));
+    // No meta file: unknown, not inherit.
+    assert_eq!(requested("agent-a4"), None);
 }
 
 #[test]

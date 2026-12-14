@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 /// Rows shown per table; the JSON output carries all of them.
 const TABLE_ROWS: usize = 20;
+/// Rows of the requested-against-ran model split listed per agent type.
+const MODEL_SPLIT_ROWS: usize = 6;
 
 /// Colour through runemark's tones, switched off for pipes and `NO_COLOR`. Bars and symbols stay
 /// without colour, so a pipe or `NO_COLOR` keeps the picture. Links to files follow the colour.
@@ -1358,7 +1360,61 @@ fn subagents_text(
                 "      ",
                 4,
             );
+            for split in row.by_model.iter().take(MODEL_SPLIT_ROWS) {
+                let price = match (split.eur, split.lower_bound) {
+                    (Some(e), Some(true)) => format!(" · at least {}", eur(e)),
+                    (Some(e), _) => format!(" · {}", eur(e)),
+                    (None, Some(_)) => " · not priced".to_owned(),
+                    (None, None) => String::new(),
+                };
+                out += &wrap(
+                    style,
+                    &format!(
+                        "asked {} ({}) · ran {} · {} agents · {} requests · input {} · output {}{}",
+                        split.requested.as_deref().map_or("-", |m| m),
+                        split.requested_kind.replace('_', " "),
+                        clip(&split.ran, 28),
+                        count(split.agents),
+                        count(split.requests),
+                        tokens(split.input),
+                        tokens(split.output),
+                        price
+                    ),
+                    "      ",
+                    "        ",
+                    6,
+                );
+            }
+            if row.by_model.len() > MODEL_SPLIT_ROWS {
+                out += &style.dim(&format!(
+                    "      {} more rows in --json\n",
+                    row.by_model.len() - MODEL_SPLIT_ROWS
+                ));
+            }
         }
+    }
+    for hint in &r.model_hints {
+        let models: Vec<String> = hint
+            .pricier_models
+            .iter()
+            .map(|(m, n)| format!("{} {}", clip(m, 28), count(*n)))
+            .collect();
+        out += &wrap(
+            style,
+            &format!(
+                "model hint · {} · {} of {} agents with no model named mostly ran on a pricier model than {} (the model of {} of {} agents): {}",
+                style.bold(&clip(&hint.agent_type, 24)),
+                count(hint.pricier_agents),
+                count(hint.agents_without_model),
+                clip(&hint.majority_model, 28),
+                count(hint.majority_agents),
+                count(hint.agents),
+                models.join(", ")
+            ),
+            "  ",
+            "    ",
+            2,
+        );
     }
     out += "\n";
     for root in r.roots.iter().take(TABLE_ROWS) {

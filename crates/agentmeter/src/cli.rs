@@ -710,8 +710,9 @@ Options:
                          Does not combine with --since; --project and --tool apply.
       --subagents        Consumption of main sessions and of the agents they delegated to,
                          only where the log names the parent; runs that overlapped in time;
-                         with --tool-calls files several agents read or wrote. Metadata only;
-                         an overlap is a reason to look, not a conflict.
+                         with --tool-calls files several agents read or wrote. Per agent type
+                         the model asked for against the one that ran (--prices adds amounts).
+                         Metadata only; an overlap is a reason to look, not a conflict.
       --skills           Installed skills called and not observed in the period, with the size
                          of each entry in the session-start skill list. Opens message content
                          for the skill name of Skill calls and reads the SKILL.md headers (name

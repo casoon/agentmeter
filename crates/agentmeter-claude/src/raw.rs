@@ -122,7 +122,7 @@ pub struct RawCacheMiss {
     pub cache_missed_input_tokens: Option<u64>,
 }
 
-/// `<agent>.meta.json` beside an agent's log. Only these three fields are read; the file's
+/// `<agent>.meta.json` beside an agent's log. Only these four fields are read; the file's
 /// `description` and the rest are skipped unread.
 #[derive(Deserialize)]
 pub struct RawAgentMeta {
@@ -132,6 +132,10 @@ pub struct RawAgentMeta {
     pub spawn_depth: Option<u64>,
     #[serde(rename = "parentAgentId", default)]
     pub parent_agent_id: Option<String>,
+    /// The model named when the agent was started; kept as a JSON value so that a file of another
+    /// shape does not hide the other fields.
+    #[serde(default)]
+    pub model: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

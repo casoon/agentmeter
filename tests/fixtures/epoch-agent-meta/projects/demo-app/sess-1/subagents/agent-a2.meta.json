@@ -1,1 +1,1 @@
-{"agentType": "general-purpose", "description": "x", "spawnDepth": 2, "parentAgentId": "a1"}
+{"agentType": "general-purpose", "description": "x", "spawnDepth": 2, "parentAgentId": "a1", "model": "claude-opus-5-5"}

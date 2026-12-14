@@ -49,6 +49,11 @@ pub fn active() -> &'static PriceBook {
     BOOK.get_or_init(PriceBook::builtin_ratios)
 }
 
+/// The snapshot of `--prices`; `None` without one (the built-in ratios price nothing).
+pub fn given() -> Option<&'static PriceBook> {
+    BOOK.get().filter(|b| b.snapshot_id.is_some())
+}
+
 /// `--prices-import` and `--prices-diff`; `None` for any other run.
 pub fn action(options: &Options, now_ms: i64) -> Option<ExitCode> {
     let result = if options.import.file.is_some() {

@@ -30,7 +30,7 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--compare <Nd>`, `--changed-on <date>` and captures (`--capture`, `--compare-captures`): two
   periods side by side with both values, the change and the denominators. Changes, not causes.
 - `--transitions`: a timeline of session starts, resumes, compactions and pauses.
-- `--subagents`: usage of a session's own requests next to that of the agents it delegated to.
+- `--subagents`: usage of a session's own requests next to that of the agents it delegated to, and per agent type the model asked for next to the model that ran.
 - `--compaction-causes` and `--compaction-settings`: compactions by project, model and session,
   next to today's compaction settings.
 - `--retention`: the age of the oldest request next to Claude Code's log retention.
@@ -52,7 +52,7 @@ The fields of each are in the [JSON reference](reference/json/).
 By default agentmeter extracts only usage fields: token counts (thinking tokens included),
 timestamps, model, session and project ids, compaction events, the reason the log gives for a
 cache miss, speed, inference region and web searches of a response, the tool's own cost estimate
-(`cost-state`) and Codex's rate-limit readings; of an agent's `.meta.json` only its type, depth and
+(`cost-state`) and Codex's rate-limit readings; of an agent's `.meta.json` only its type, depth, requested model and
 parent agent. `--tool-calls` and `--skills` also open message content, and
 keep only call ids, tool and skill names, file paths, a fingerprint of commands and the size of
 results. `--instructions`, `--skills`, `--compaction-settings` and `--retention` read

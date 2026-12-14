@@ -18,8 +18,10 @@ Location: `~/.claude/projects/<project>/<session>.jsonl`, sub-agents in `subagen
 - Entries marked as sidechain belong to a sub-agent. With `--subagents`, the folder name before
   `subagents/` is the agent's named parent; an agent log outside a session folder has none.
 - `<agent>.meta.json` beside an agent's log: `agentType` (`Explore`, `general-purpose`, custom
-  names), `spawnDepth` and, for an agent another agent started, `parentAgentId`. Only these three
-  are read; the file's `description` is skipped. The meta file's parent is used when that agent's
+  names), `spawnDepth`, for an agent another agent started `parentAgentId`, and `model`, the model
+  named when the agent was started (an alias such as `sonnet`, a full id, `inherit`, or absent). The
+  format is not documented by Claude Code. Only these four are read; the file's `description` is
+  skipped. The meta file's parent is used when that agent's
   log was read, else the session folder stays the parent. Checked on one author's logs on
   2026-12-14 (3,581 meta files, Claude Code 2.1.3xx): `agentType` in all, `parentAgentId` in the
   143 of depth 2, each naming a log that exists.

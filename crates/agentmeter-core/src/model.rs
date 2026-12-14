@@ -205,6 +205,9 @@ pub struct AgentLink {
     pub agent_type: Option<String>,
     /// Steps from the main session the log records for this agent (`spawnDepth`).
     pub spawn_depth: Option<u64>,
+    /// The model named when the agent was started (`model` of the agent's meta file: an alias, a
+    /// full id or `inherit`); `None` when the log names none. Not the model that ran.
+    pub requested_model: Option<String>,
 }
 
 /// One finished run of a delegated agent as the log records it at the run's end. The duration is

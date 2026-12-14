@@ -324,7 +324,11 @@ fn documented_json_fields_equal_the_real_ones() {
     // The economics objects have their own test, with their own fixture.
     let documented: std::collections::BTreeMap<_, _> = documented_fields()
         .into_iter()
-        .filter(|(path, _)| !path.starts_with("sources[].economics"))
+        .filter(|(path, _)| {
+            !path.starts_with("sources[].economics")
+                // Has its own test: the fixture here names no pricier model.
+                && path != "sources[].subagents.model_hints[]"
+        })
         .map(|(path, mut fields)| {
             if path == "sources[]" {
                 fields.remove("economics");
@@ -333,7 +337,7 @@ fn documented_json_fields_equal_the_real_ones() {
         })
         .collect();
     assert!(
-        documented.len() == 92,
+        documented.len() == 93,
         "the doc lists the objects: {documented:?}"
     );
     for (path, fields) in &documented {
@@ -1159,6 +1163,145 @@ fn subagents_without_tool_calls_name_the_missing_data_as_a_limit() {
     let text = String::from_utf8(run_dir(&dir, &["--subagents", "--tool-calls"]).stdout).unwrap();
     assert!(text.contains("SUBAGENTS") && text.contains("time only"));
     assert!(text.contains("No agent has a run time in the data read"));
+    for line in text.lines() {
+        assert!(line.chars().count() <= 88, "{line}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Claude logs for the model split of `--subagents`: a session with six agents of one type, three
+/// that asked for `m-code`, one that asked for `inherit` and two with no model in their meta file,
+/// which ran on the pricier `m-large`.
+fn subagent_models_config(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "agentmeter-cli-submodel-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let project = dir.join("projects/-Users-me-GitHub-demo");
+    std::fs::create_dir_all(project.join("s-main/subagents")).unwrap();
+    let line = |side: bool, id: &str, model: &str| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-10-01T10:00:00.000Z","sessionId":"s-main","isSidechain":{side},"requestId":"rq-{id}","parentUuid":null,"message":{{"id":"{id}","model":"{model}","usage":{{"input_tokens":1000,"output_tokens":50}},"content":[]}}}}"#
+        )
+    };
+    std::fs::write(
+        project.join("s-main.jsonl"),
+        line(false, "m0", "m-large") + "\n",
+    )
+    .unwrap();
+    // (requested model in the meta file, model the requests ran on)
+    let agents: [(Option<&str>, &str); 6] = [
+        (Some("m-code"), "m-code"),
+        (Some("m-code"), "m-code"),
+        (Some("m-code"), "m-code"),
+        (Some("inherit"), "m-code"),
+        (None, "m-large"),
+        (None, "m-large"),
+    ];
+    for (i, (requested, ran)) in agents.iter().enumerate() {
+        let base = project.join(format!("s-main/subagents/agent-{i}"));
+        std::fs::write(
+            base.with_extension("jsonl"),
+            line(true, &format!("a{i}"), ran) + "\n",
+        )
+        .unwrap();
+        let model = requested.map_or(String::new(), |m| format!(r#","model":"{m}""#));
+        std::fs::write(
+            base.with_extension("meta.json"),
+            format!(r#"{{"agentType":"worker","description":"secret-description-text"{model}}}"#),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+#[test]
+fn subagents_split_requested_and_ran_model_and_hint_only_with_a_price() {
+    let dir = subagent_models_config("split");
+    let snapshot = fixtures().join("prices/snapshot-usd.json");
+    // Without a price: the split and a note, no hint, no amounts.
+    let v = json_of(&dir, &["--subagents", "--json"]);
+    let r = &v["sources"][0]["subagents"];
+    let row = &r["by_type"][0];
+    assert_eq!(row["agent_type"], "worker");
+    let split = row["by_model"].as_array().unwrap();
+    let find = |requested: Option<&str>, ran: &str| {
+        split
+            .iter()
+            .find(|s| s["requested"].as_str() == requested && s["ran"] == ran)
+            .unwrap()
+    };
+    assert_eq!(find(Some("m-code"), "m-code")["agents"], 3);
+    assert_eq!(find(Some("m-code"), "m-code")["requested_kind"], "other");
+    assert_eq!(find(Some("inherit"), "m-code")["requested_kind"], "inherit");
+    let unknown = find(None, "m-large");
+    assert_eq!(
+        (&unknown["requested_kind"], &unknown["agents"]),
+        (&"unknown".into(), &2.into())
+    );
+    assert_eq!(unknown["requests"], 2);
+    assert!(unknown["eur"].is_null() && unknown["lower_bound"].is_null());
+    assert!(r["model_hints"].as_array().unwrap().is_empty());
+    assert!(
+        r["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("without a price snapshot"))
+    );
+    // The meta file's description is never read into the output.
+    assert!(
+        !serde_json::to_string(&v)
+            .unwrap()
+            .contains("secret-description-text")
+    );
+    // With a snapshot: amounts per row and a hint.
+    let v = json_of(
+        &dir,
+        &[
+            "--subagents",
+            "--json",
+            "--prices",
+            snapshot.to_str().unwrap(),
+        ],
+    );
+    let r = &v["sources"][0]["subagents"];
+    let large = r["by_type"][0]["by_model"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["ran"] == "m-large")
+        .unwrap();
+    assert!(large["eur"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        large["lower_bound"], false,
+        "every class with tokens has a rate"
+    );
+    let hints = r["model_hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 1);
+    let h = &hints[0];
+    assert_eq!(
+        (
+            &h["agent_type"],
+            &h["agents_without_model"],
+            &h["pricier_agents"],
+            &h["majority_model"]
+        ),
+        (&"worker".into(), &3.into(), &2.into(), &"m-code".into())
+    );
+    let documented = documented_fields();
+    let keys: std::collections::BTreeSet<String> = h.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, documented["sources[].subagents.model_hints[]"]);
+    let text = String::from_utf8(
+        run_dir(
+            &dir,
+            &["--subagents", "--prices", snapshot.to_str().unwrap()],
+        )
+        .stdout,
+    )
+    .unwrap();
+    assert!(text.contains("model hint") && text.contains("asked m-code"));
     for line in text.lines() {
         assert!(line.chars().count() <= 88, "{line}");
     }

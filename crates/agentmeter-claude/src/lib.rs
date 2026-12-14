@@ -328,6 +328,10 @@ impl Reader {
                 parent,
                 agent_type: meta.agent_type.filter(|t| !t.is_empty()),
                 spawn_depth: meta.spawn_depth,
+                requested_model: meta
+                    .model
+                    .and_then(|m| m.as_str().map(str::to_owned))
+                    .filter(|m| !m.is_empty()),
             });
         } else {
             let reason = if facts.foreign_session {
@@ -823,13 +827,14 @@ impl Reader {
     }
 }
 
-/// The type, spawn depth and parent of an agent from the `.meta.json` beside its log; empty when
+/// The type, spawn depth, parent and requested model of an agent from the `.meta.json` beside its log; empty when
 /// the file is missing or unreadable.
 fn read_agent_meta(log: &Path) -> RawAgentMeta {
     let none = RawAgentMeta {
         agent_type: None,
         spawn_depth: None,
         parent_agent_id: None,
+        model: None,
     };
     File::open(log.with_extension("meta.json"))
         .ok()

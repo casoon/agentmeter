@@ -201,7 +201,14 @@ summary, and the input "with agents" is derived, never added again.
 
 Where Claude Code's meta file beside an agent's log names its type (`Explore`, `general-purpose`,
 a custom agent), the report groups the agents by it with their usage; that file's description is
-not read.
+not read. Per type it splits the requests by the model the meta file names (`model`: an alias, a
+full id, `inherit`, or none, which stays unknown) against the model that ran, with requests, input
+and output; with `--prices` also the amount per row (a missing price makes it a lower bound, never
+0). If agents with no model named run on a model the snapshot prices higher than the one most agents
+of their type run on, a hint says so, without judging it (thresholds uncalibrated). The format of
+the meta file is not documented; a full id may be a choice or a written-out `inherit`; and
+`CLAUDE_CODE_SUBAGENT_MODEL` and its `_FORCE` variant act before the agent's definition and are not
+in the log.
 
 It also lists pairs of streams that were active at once, told apart as delegation, agents of one
 session, or time only (two independent chats). A run is a stretch of requests less than an hour
@@ -407,7 +414,7 @@ session and project ids, compaction events, the thinking tokens of a response, t
 gives for a cache miss, the speed, inference region and web-search count of a response, the
 tool's own cost estimate (`cost-state`, shown apart from any figure agentmeter calculates), and
 the rate-limit readings Codex logs). An agent's `.meta.json` is opened for
-its type, depth and parent only. Prompt and tool text is not analysed, stored or
+its type, depth, requested model and parent only. Prompt and tool text is not analysed, stored or
 printed; evidence points to a file and an event id, never to text. With `--probe` the report also
 shows what `/context` lists: category sizes, paths of memory files and names of MCP servers.
 
