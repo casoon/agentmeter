@@ -4,7 +4,7 @@
 //! project filter, the rule versions and a few counts on data quality.
 //!
 //! This module has no I/O. Two captures are compared by the same function as two windows of the
-//! logs ([`compare_sides`]); when they were made under different rules, for another source or
+//! logs (`compare_sides`); when they were made under different rules, for another source or
 //! project, nothing is compared and the reason is given. Values from `--probe` are not part of a
 //! capture.
 
