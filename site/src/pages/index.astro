@@ -20,7 +20,7 @@ import {
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
 import { url } from '@casoon/pages-theme/url';
-import { findingExcerpt, install, latestRelease, probeExcerpt, stats, summary } from '../start-page';
+import { costExcerpt, findingExcerpt, install, latestRelease, probeExcerpt, stats, summary, whatIfExcerpt } from '../start-page';
 
 const alternates = [
   { lang: 'en' as const, href: url() },
@@ -33,13 +33,14 @@ agentmeter --report waste       # repeats, compactions, sub-agents; reads tool c
 agentmeter --findings --probe   # rules, with /context for the session start
 agentmeter --tool codex --since 7d
 agentmeter --compare 7d         # the last 7 days next to the 7 before
+agentmeter --economics --prices <id>  # the month at list prices, with a price snapshot
 agentmeter --json               # the same data, one entry per source`;
 ---
 
 <Base lang="en" alternates={alternates}>
   <Hero
     title="Claude Code and Codex usage, explained from local logs."
-    lead="agentmeter reads the session logs both agents already write and reports totals and findings: context size, cache rebuilds, the size of a session start, compactions. Each finding names what it measured, the log lines behind it, what it does not prove and a next step."
+    lead="agentmeter reads the session logs both agents already write and reports totals and findings: context size, cache rebuilds, the size of a session start, compactions, and on request what the usage is worth at the prices of a file you give. Each finding names what it measured, the log lines behind it, what it does not prove and a next step."
   >
     <Install commands={install} />
     <Badges>
@@ -157,6 +158,29 @@ agentmeter --json               # the same data, one entry per source`;
     />
   </Section>
 
+  <Section
+    width="wide"
+    eyebrow="Cost"
+    title="What the usage is worth at list prices, and what that does not say"
+    lead="`--economics` prices every logged request with a price snapshot you import from a file you downloaded (OpenRouter, LiteLLM or your own), split by token class. Your declared plans stand next to the list-price equivalent of the same days, with a break-even range; cache what-ifs, the cost of model switches and a check against Claude Code's own cost estimate follow. `--budget` projects the month, `--scenario` prices the same tokens as other models or at other prices, `--actuals` sets what you paid beside the reconstruction."
+    links={[
+      { label: 'Economics', href: url('docs/reference/economics/') },
+      { label: 'Price snapshots', href: url('docs/reference/prices/') },
+    ]}
+  >
+    <Terminal title="agentmeter --economics · synthetic sample logs, made-up prices" dots ansi={costExcerpt} />
+    <ElementList
+      items={[
+        { term: 'reconstructed', body: 'Logged tokens times a price of the snapshot. Not a bill.' },
+        { term: 'list price equivalent', body: 'What the usage on the days of a plan would cost at list prices. Not what you paid and not a saving.' },
+        { term: 'declared', body: 'What you state you pay in agentmeter.toml, prorated by day.' },
+        { term: 'scenario', body: 'Other hit rates, models or prices on the same tokens. Not evidence that another model does the same work.' },
+        { term: 'paid', body: 'From a file you give, such as an Anthropic cost report. Never mixed with the others.' },
+      ]}
+    />
+    <Terminal title="Cache what-if · same run" dots ansi={whatIfExcerpt} />
+  </Section>
+
   <div id="build-output">
     <BuildOutput
       caption="Summary and projects with figures from one author's Claude Code logs over seven days; the project names are replaced."
@@ -176,6 +200,7 @@ agentmeter --json               # the same data, one entry per source`;
         { term: 'always', body: 'Token counts, timestamps, model, session and message ids, the project directory.' },
         { term: '--tool-calls', body: 'Call ids, file paths, a fingerprint of each command and the byte size of results. No command or output text is kept or printed.' },
         { term: '--skills', body: 'The skill name of `Skill` calls and the headers of installed skills.' },
+        { term: 'prices', body: 'Only from a file you downloaded and imported; agentmeter has no network code. Each snapshot is named by its SHA-256, so a report can be reproduced.' },
         { term: 'never', body: 'Prompt, answer, command or output text; network access of any kind.' },
       ]}
     />
@@ -186,7 +211,8 @@ agentmeter --json               # the same data, one entry per source`;
     title="What the logs cannot tell"
     lead="agentmeter states these on every run instead of hiding them behind a score."
     items={[
-      'Subscription quotas are not stored locally, so the remaining quota is unknown.',
+      'Subscription quotas are not stored locally, so the remaining quota is unknown and a break-even is a range, not a verdict.',
+      'Prices are only those of your file; discounts, batch and priority prices are not modelled, and a model without a price makes a figure a lower bound.',
       'The log formats are not official and change with agent versions; every source reports the versions it read.',
       'A cause the log does not show stays "unknown", for example why a cache was rebuilt.',
       'Thresholds are fixed and not yet calibrated against many users.',
@@ -211,7 +237,11 @@ agentmeter --json               # the same data, one entry per source`;
     items={[
       {
         q: 'How is this different from tools like ccusage?',
-        a: 'Existing tools aggregate tokens and cost. agentmeter derives hints from the same logs and states how sure each one is. Claude Code has its own /usage recommendations; agentmeter adds a view across sessions and across Claude Code and Codex, and shows data gaps.',
+        a: 'Existing tools aggregate tokens and cost. agentmeter derives hints from the same logs and states how sure each one is, and keeps every amount apart by kind: reconstructed, list-price equivalent, scenario, paid. Claude Code has its own /usage recommendations; agentmeter adds a view across sessions and across Claude Code and Codex, and shows data gaps.',
+      },
+      {
+        q: 'Where do the prices come from?',
+        a: 'From a file you download yourself, for example the OpenRouter model list or the LiteLLM price file, which `--prices-import` turns into a snapshot named by its hash. agentmeter fetches nothing; every price in a report names its source, date and quality.',
       },
       {
         q: 'Which agents are supported?',

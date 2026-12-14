@@ -29,6 +29,13 @@ const examples_ = [
     tags: ['diagnosis', 'session start'],
     description: 'Findings on the synthetic sample logs with `--probe`: the median session start split into today\'s configuration, the fixed rest and what varies per session.',
   },
+  {
+    slug: 'economics',
+    title: 'Cost with --economics',
+    file: 'economics.ansi',
+    tags: ['cost', 'cache'],
+    description: 'The synthetic sample logs priced with made-up prices (`examples/demo-prices.json`): cost per token class, plan comparison, cache what-if and what cannot be determined. Every amount names its kind.',
+  },
 ];
 
 export const examples: ShowcaseExample[] = examples_.map(({ file, ...meta }) => {

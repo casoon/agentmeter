@@ -65,6 +65,15 @@ Existing tools add up tokens and cost. agentmeter looks at how usage came about:
 - large cache writes after pauses, with the cause marked *unknown* when the logs do not show it
 - sessions that span many hours or days
 - which sessions and projects account for the input
+- what the usage is worth at list prices, split by token class, next to the plan you declare,
+  at other cache hit rates or other prices, and next to what you paid (on request, with a price
+  file you downloaded yourself)
+
+Amounts of different kinds are never added or mixed: **paid** (from a file you give),
+**reconstructed** (logged tokens times a price), **list-price equivalent** of a subscription,
+**scenario** and **estimated by the tool** (Claude Code's own `cost-state`). Each says which it is
+and how complete it is; a model without a price makes a figure a lower bound, never 0, and every
+price names its source and date.
 
 Each finding opens with a conclusion: **lever** (a setting or habit you control moves the
 number; weigh it), **look at it** (the logs cannot decide; the evidence needs a look) or **fine**.
@@ -451,6 +460,11 @@ shows what `/context` lists: category sizes, paths of memory files and names of 
 
 - Subscription quotas are not stored locally, so remaining quota cannot be shown; `--budget` is
   an estimate from your own price table, not a quota and not a bill.
+- Prices are never fetched: without a price file or `[prices]` table the cost reports stop and
+  say so. Discounts, batch and priority prices are not modelled.
+- The reconstruction does not yet match Claude Code's own `cost-state` estimate in every session
+  (`--economics` shows how many agree and why the others differ), so treat a per-session amount
+  as an estimate.
 - The log formats are not official and change between versions; unknown fields and entries are
   counted and reported, not guessed.
 - Thresholds are uncalibrated. Hints are never errors.

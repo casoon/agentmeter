@@ -40,6 +40,9 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--prices-import`, `--prices`, `--prices-diff`: price snapshots from a file you downloaded, named
   by hash, so every price in a report shows its origin, date and validity. See
   [Price snapshots](reference/prices/).
+- `--economics`: the month's cost per token class, your declared plans next to the list-price
+  equivalent of the usage, a break-even range, cache what-ifs, the cost of model switches and a
+  per-session check against Claude Code's own cost estimate. See [Economics](reference/economics/).
 - `--scenario`: what the same tokens of a month would cost at the prices of other snapshots, as
   other models, at other cache hit rates or with more tokens; sub-agents as another model as a
   hypothesis. A price scenario, not evidence of performance. See [Scenarios](reference/scenarios/).
