@@ -5,6 +5,7 @@ import { parseChangelog } from '@casoon/pages-theme/lib/changelog';
 import findings from '../../examples/findings.ansi?raw';
 import probe from '../../examples/probe.ansi?raw';
 import summaryAnsi from '../../examples/summary.ansi?raw';
+import economics from '../../examples/economics.ansi?raw';
 
 // Skip "Unreleased": it has no version to show as "New in v…" yet.
 export const latestRelease = config.changelog
@@ -33,6 +34,9 @@ export const findingExcerpt = excerpt(findings, /^[➜ℹ] [a-z-]+ /, /^\s+measu
 // The --probe split of the session start in the synthetic sample logs.
 export const probeExcerpt = excerpt(probe, /^ℹ baseline-load /, /^\s+measured\s/);
 export const summary = summaryAnsi;
+// --economics on the synthetic sample logs with made-up prices (examples/demo-prices.json).
+export const costExcerpt = excerpt(economics, /^\s+Cost components/, /^\s+Plan history/);
+export const whatIfExcerpt = excerpt(economics, /^\s+Cache what-if/, /^\s+- Every request/);
 
 export const stats = { sources: '2', rules: '14', reports: '5', requests: '0' };
 

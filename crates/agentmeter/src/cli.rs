@@ -136,7 +136,7 @@ const BUNDLE_COMPARE_DAYS: i64 = 7;
 /// Values `--report` accepts, for the error message.
 const REPORTS: &str = "overview, changes, waste, start or ai";
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Options {
     /// The report asked for with `--report`; its analyses are switched on in the fields below.
     pub report: Option<Bundle>,
@@ -178,10 +178,69 @@ pub struct Options {
     pub change_label: Option<String>,
     /// What to do with local captures.
     pub capture: Option<CaptureAction>,
+    /// The month's usage priced with the user's own table (`agentmeter.toml`), as an estimate.
+    pub budget: bool,
+    /// What a month of usage is worth at list prices, in cost components, against the declared
+    /// plan history, with cache what-ifs, model-switch cost and a check against `cost-state`.
+    pub economics: bool,
+    /// Cache hit rates in percent for the what-if of `--economics` and the rows of `--scenario`;
+    /// empty = the default levels for `--economics`, none for `--scenario`.
+    pub cache_hit: Vec<u32>,
+    /// Price scenarios on the month's historical tokens: other models, other price books, other
+    /// cache hit rates, a token factor. Not evidence of performance.
+    pub scenario: bool,
+    /// The models `--scenario` prices the tokens as.
+    pub scenario_model: Vec<String>,
+    /// More price snapshots (files or ids) `--scenario` prices the tokens with.
+    pub scenario_prices: Vec<String>,
+    /// Multiplies every token class of the scenario rows; `None` = 1, no adjustment.
+    pub token_factor: Option<f64>,
+    /// Files of paid amounts (invoice or usage exports) to set beside the reconstruction.
+    pub actuals: Vec<String>,
+    /// The month `--budget`, `--economics` and `--scenario` cover (`YYYY-MM`); the current one
+    /// when `None`.
+    pub month: Option<(i64, i64)>,
+    /// The `agentmeter.toml` to read instead of the default places.
+    pub config: Option<String>,
+    /// Write the daily aggregates of the logs to the local daily files.
+    pub save_daily: bool,
+    /// The price snapshot (file or id) that prices `--budget` and the cache prices of the
+    /// findings, instead of the price table of `agentmeter.toml`.
+    pub prices: Option<String>,
+    /// Import a price file into a new snapshot.
+    pub import: PriceImport,
+    /// Compare two price snapshots (files or ids).
+    pub prices_diff: Option<(String, String)>,
     /// Print the compact diagnosis report for an AI reader; implies findings.
     pub ai_report: bool,
     /// Findings the AI report keeps.
     pub ai_report_max: Option<usize>,
+}
+
+/// What `--prices-import` and the options that belong to it say.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PriceImport {
+    pub file: Option<String>,
+    /// `openrouter`, `litellm` or `agentmeter`.
+    pub format: Option<String>,
+    pub retrieved_at: Option<String>,
+    pub source: Option<String>,
+    pub source_url: Option<String>,
+    pub fx_rate: Option<String>,
+    pub fx_date: Option<String>,
+    pub fx_source: Option<String>,
+}
+
+impl PriceImport {
+    fn others_given(&self) -> bool {
+        self.format.is_some()
+            || self.retrieved_at.is_some()
+            || self.source.is_some()
+            || self.source_url.is_some()
+            || self.fx_rate.is_some()
+            || self.fx_date.is_some()
+            || self.fx_source.is_some()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -194,13 +253,32 @@ pub enum CaptureAction {
     Delete(String),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+// One value per run: the size of the options does not matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, PartialEq)]
 pub enum Invocation {
     Run(Options),
     Help,
     Version,
     /// Something the line got wrong; the text says what.
     Error(String),
+}
+
+/// `50,80,95` into ascending percentages of 0 to 100, each once.
+fn parse_levels(value: &str) -> Option<Vec<u32>> {
+    let mut levels: Vec<u32> = value
+        .split(',')
+        .map(|p| p.trim().parse::<u32>().ok().filter(|p| *p <= 100))
+        .collect::<Option<_>>()?;
+    levels.sort_unstable();
+    levels.dedup();
+    (!levels.is_empty()).then_some(levels)
+}
+
+/// A comma-separated list of names without blanks; `None` when empty or an item is empty.
+fn parse_names(value: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = value.split(',').map(|n| n.trim().to_owned()).collect();
+    (!names.is_empty() && names.iter().all(|n| !n.is_empty())).then_some(names)
 }
 
 fn parse_since(value: &str) -> Option<Since> {
@@ -270,6 +348,113 @@ where
                 options.compaction_causes = true;
             }
             "--retention" => options.retention = true,
+            "--budget" => options.budget = true,
+            "--economics" => options.economics = true,
+            "--cache-hit" => match args.next() {
+                Some(value) => match parse_levels(&value) {
+                    Some(levels) => options.cache_hit = levels,
+                    None => {
+                        return Invocation::Error(format!(
+                            "`{value}` is not a list of hit rates; use percentages like 50,80,95"
+                        ));
+                    }
+                },
+                None => {
+                    return Invocation::Error(
+                        "--cache-hit needs percentages like 50,80,95".to_owned(),
+                    );
+                }
+            },
+            "--scenario" => options.scenario = true,
+            "--scenario-model" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(names)) => options.scenario_model = names,
+                _ => {
+                    return Invocation::Error(
+                        "--scenario-model needs model names like claude-haiku-5-5,my-local"
+                            .to_owned(),
+                    );
+                }
+            },
+            "--scenario-prices" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(specs)) => options.scenario_prices = specs,
+                _ => {
+                    return Invocation::Error(
+                        "--scenario-prices needs snapshot ids or files like 1a2b3c,other.json"
+                            .to_owned(),
+                    );
+                }
+            },
+            "--token-factor" => match args.next().map(|v| v.parse::<f64>()) {
+                Some(Ok(f)) if f.is_finite() && (0.1..=10.0).contains(&f) => {
+                    options.token_factor = Some(f);
+                }
+                _ => {
+                    return Invocation::Error(
+                        "--token-factor needs a number from 0.1 to 10, like 1.3".to_owned(),
+                    );
+                }
+            },
+            "--actuals" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(files)) => options.actuals = files,
+                _ => {
+                    return Invocation::Error(
+                        "--actuals needs files of paid amounts like november.json,cost-report.json"
+                            .to_owned(),
+                    );
+                }
+            },
+            "--save-daily" => options.save_daily = true,
+            "--month" => match args.next() {
+                Some(value) => match agentmeter_core::budget::parse_month(&value) {
+                    Some(month) => options.month = Some(month),
+                    None => {
+                        return Invocation::Error(format!(
+                            "`{value}` is not a month; use a month like 2026-12"
+                        ));
+                    }
+                },
+                None => return Invocation::Error("--month needs a month like 2026-12".to_owned()),
+            },
+            "--config" => match args.next() {
+                Some(value) => options.config = Some(value),
+                None => return Invocation::Error("--config needs a file".to_owned()),
+            },
+            "--prices" => match args.next() {
+                Some(value) => options.prices = Some(value),
+                None => {
+                    return Invocation::Error("--prices needs a snapshot file or id".to_owned());
+                }
+            },
+            "--prices-import" => match args.next() {
+                Some(value) => options.import.file = Some(value),
+                None => {
+                    return Invocation::Error("--prices-import needs a file".to_owned());
+                }
+            },
+            "--prices-diff" => match (args.next(), args.next()) {
+                (Some(a), Some(b)) => options.prices_diff = Some((a, b)),
+                _ => {
+                    return Invocation::Error(
+                        "--prices-diff needs two snapshots (files or ids)".to_owned(),
+                    );
+                }
+            },
+            "--format" | "--retrieved-at" | "--source" | "--source-url" | "--fx-rate"
+            | "--fx-date" | "--fx-source" => {
+                let Some(value) = args.next() else {
+                    return Invocation::Error(format!("{arg} needs a value"));
+                };
+                let slot = match arg.as_str() {
+                    "--format" => &mut options.import.format,
+                    "--retrieved-at" => &mut options.import.retrieved_at,
+                    "--source" => &mut options.import.source,
+                    "--source-url" => &mut options.import.source_url,
+                    "--fx-rate" => &mut options.import.fx_rate,
+                    "--fx-date" => &mut options.import.fx_date,
+                    _ => &mut options.import.fx_source,
+                };
+                *slot = Some(value);
+            }
             "--ai-report" => {
                 options.ai_report = true;
                 options.findings = true;
@@ -382,6 +567,71 @@ where
             "--probe asks Claude Code; it does not apply to codex".to_owned(),
         );
     }
+    let importing = options.import.file.is_some();
+    if options.import.others_given() && !importing {
+        return Invocation::Error(
+            "--format, --retrieved-at, --source, --source-url and --fx-* belong to --prices-import"
+                .to_owned(),
+        );
+    }
+    if importing || options.prices_diff.is_some() {
+        if importing && options.prices_diff.is_some() {
+            return Invocation::Error(
+                "--prices-import and --prices-diff do not combine".to_owned(),
+            );
+        }
+        let others = options.budget
+            || options.economics
+            || options.scenario
+            || !options.actuals.is_empty()
+            || options.save_daily
+            || options.prices.is_some()
+            || options.since.is_some()
+            || options.project.is_some()
+            || options.capture.is_some()
+            || options.summary
+            || options.sessions
+            || options.projects
+            || options.findings
+            || options.report.is_some();
+        if others {
+            return Invocation::Error(
+                "--prices-import and --prices-diff stand alone: they read a file and write or print a snapshot, not a report"
+                    .to_owned(),
+            );
+        }
+    }
+    if importing {
+        let i = &options.import;
+        match i.format.as_deref() {
+            Some("openrouter" | "litellm") => {}
+            Some("agentmeter") => {
+                if i.retrieved_at.is_some()
+                    || i.source.is_some()
+                    || i.source_url.is_some()
+                    || i.fx_rate.is_some()
+                {
+                    return Invocation::Error(
+                        "--format agentmeter takes the dates, source and exchange rate from the file itself"
+                            .to_owned(),
+                    );
+                }
+            }
+            _ => {
+                return Invocation::Error(
+                    "--prices-import needs --format openrouter, litellm or agentmeter".to_owned(),
+                );
+            }
+        }
+        if i.fx_rate.is_some() != i.fx_date.is_some()
+            || i.fx_rate.is_some() != i.fx_source.is_some()
+        {
+            return Invocation::Error(
+                "--fx-rate, --fx-date and --fx-source come together: a rate without its date and source cannot be checked later"
+                    .to_owned(),
+            );
+        }
+    }
     if options.ai_report_max.is_some() && !options.ai_report {
         return Invocation::Error("--ai-report-max needs --ai-report".to_owned());
     }
@@ -393,6 +643,63 @@ where
     if options.changed_on.is_some() && options.since.is_some() {
         return Invocation::Error(
             "--changed-on sets both periods itself; it does not combine with --since".to_owned(),
+        );
+    }
+    let actuals = !options.actuals.is_empty();
+    if (options.month.is_some() || options.config.is_some())
+        && !(options.budget || options.economics || options.scenario || actuals)
+    {
+        return Invocation::Error(
+            "--month and --config need --budget, --economics, --scenario or --actuals".to_owned(),
+        );
+    }
+    if (options.budget || options.economics || options.scenario || actuals)
+        && (options.since.is_some() || options.project.is_some())
+    {
+        return Invocation::Error(
+            "--budget, --economics, --scenario and --actuals cover whole months of every project; \
+             they do not combine with --since or --project (use --month)"
+                .to_owned(),
+        );
+    }
+    if !options.cache_hit.is_empty() && !(options.economics || options.scenario) {
+        return Invocation::Error("--cache-hit needs --economics or --scenario".to_owned());
+    }
+    if !options.scenario
+        && (!options.scenario_model.is_empty()
+            || !options.scenario_prices.is_empty()
+            || options.token_factor.is_some())
+    {
+        return Invocation::Error(
+            "--scenario-model, --scenario-prices and --token-factor need --scenario".to_owned(),
+        );
+    }
+    if options.scenario
+        && options.scenario_model.is_empty()
+        && options.scenario_prices.is_empty()
+        && options.cache_hit.is_empty()
+        && options.token_factor.is_none()
+    {
+        return Invocation::Error(
+            "--scenario needs something to change: --scenario-model, --scenario-prices, \
+             --cache-hit or --token-factor"
+                .to_owned(),
+        );
+    }
+    if options.save_daily
+        && (options.budget
+            || options.economics
+            || options.scenario
+            || actuals
+            || options.prices.is_some()
+            || options.since.is_some()
+            || options.project.is_some()
+            || options.capture.is_some())
+    {
+        return Invocation::Error(
+            "--save-daily writes every day the logs hold, alone: it does not combine with \
+             --budget, --economics, --scenario, --actuals, --prices, --since, --project or the capture options"
+                .to_owned(),
         );
     }
     if options.change_label.is_some()
@@ -417,6 +724,13 @@ where
         || options.skills
         || options.compaction_causes
         || options.changed_on.is_some()
+        || options.budget
+        || options.economics
+        || options.scenario
+        || actuals
+        || options.save_daily
+        || importing
+        || options.prices_diff.is_some()
         || options.capture.is_some())
     {
         options.summary = true;
@@ -483,8 +797,9 @@ Options:
                          Does not combine with --since; --project and --tool apply.
       --subagents        Consumption of main sessions and of the agents they delegated to,
                          only where the log names the parent; runs that overlapped in time;
-                         with --tool-calls files several agents read or wrote. Metadata only;
-                         an overlap is a reason to look, not a conflict.
+                         with --tool-calls files several agents read or wrote. Per agent type
+                         the model asked for against the one that ran (--prices adds amounts).
+                         Metadata only; an overlap is a reason to look, not a conflict.
       --skills           Installed skills called and not observed in the period, with the size
                          of each entry in the session-start skill list. Opens message content
                          for the skill name of Skill calls and reads the SKILL.md headers (name
@@ -527,6 +842,78 @@ Options:
                          across other sources, projects or rule versions.
       --delete-capture <name>
                          Delete a capture.
+      --budget           The month's usage priced with the price table of your agentmeter.toml:
+                         an estimate of the API-equivalent value (a reconstructed API price if
+                         you set an API budget, else a list-price equivalent), the daily rate and
+                         a projection to the end of the month. What you pay and the estimate are
+                         never mixed; a model without a price makes the figure a lower bound,
+                         never 0. No network. Days the logs no longer hold come from the daily
+                         files if you wrote them (--save-daily). The month is the current one
+                         (UTC) unless --month says otherwise.
+      --economics        What the month's usage is worth at list prices, from the same logs
+                         and price book as --budget: cost split into fresh input, cache
+                         reads, cache writes (5 min, 1 h) and output (thinking where logged);
+                         your declared plans ([[plan]] in agentmeter.toml, a change in the
+                         middle of a month prorated by day) set against the API list-price
+                         equivalent of the usage on those days, with a break-even range, its
+                         assumptions and the note that the plan quota is not local; cache
+                         what-ifs; the cost of model switches; a comparison of every session
+                         with Claude Code's own cost-state estimate; and what cannot be
+                         determined. Every amount says what it is (reconstructed, list-price
+                         equivalent, declared, scenario, estimated by the tool) and how
+                         complete it is. No network; reads the logs only, not the daily file.
+      --cache-hit <list> Hit rates in percent for the --economics what-if, like 50,80,95
+                         (default 50,70,90,95), and for the rows of --scenario (default none).
+      --scenario         Price scenarios on the month's historical tokens, from the same
+                         logs and price book as --economics: what the same tokens would cost
+                         at the prices of other models or price snapshots, at other cache hit
+                         rates or with more tokens. Not evidence of performance: it does not
+                         say another model does the same work or counts the same tokens; no
+                         ranking, no recommendation. Needs one of the options below (or
+                         --cache-hit). Sub-agent requests priced as another model carry a
+                         hypothesis and their disadvantages. Every amount is a scenario;
+                         a missing price makes a row a lower bound or not comparable, never 0.
+      --scenario-model <list>
+                         Models the tokens are priced as, like claude-haiku-5-5,my-local; a
+                         name the book has no price for is not comparable. For a local model
+                         write its price into the book (agentmeter.toml or a snapshot).
+      --scenario-prices <list>
+                         More price snapshots (ids or files) to price with: the same models
+                         at another provider's prices, and --scenario-model in each book.
+      --token-factor <x> Multiplies every token class of the scenario rows (0.1 to 10,
+                         default 1 = as logged), e.g. 1.3 for a tokenizer that counts more.
+      --actuals <list>   Files of what you paid (an invoice you wrote down in the agentmeter
+                         format, or the JSON of Anthropic's cost report, fetched by you),
+                         set beside the reconstruction of the same models and months, from
+                         the same logs and price book as --economics, and beside your plan
+                         figures. Paid, reconstructed and plan amounts are never mixed or
+                         added; the deviation per month and provider comes with possible
+                         causes as hypotheses; tax, fees and discount are their own items,
+                         \"not determinable\" when the file does not state them. Files are
+                         only read. No network. --month limits it to one month.
+      --month <YYYY-MM>  The month --budget, --economics and --scenario cover (--actuals: limits
+                         the months of the files).
+      --config <file>    The agentmeter.toml for --budget, --economics and --scenario; else ./agentmeter.toml, else
+                         $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
+                         ~/.config/agentmeter/agentmeter.toml.
+      --save-daily       Write the token counts per UTC day and model of every source to
+                         <data dir>/daily/<tool>.json, so --budget survives the deletion of old
+                         logs (cleanupPeriodDays). Only on request, merged per day (the version
+                         with more requests wins), numbers only: no project, session, prompt or
+                         path. Data dir as for captures.
+      --prices <file|id> A price snapshot instead of the table of agentmeter.toml: prices
+                         --budget, and the cache prices of the findings. Each price shows its
+                         origin, quality, retrieval date and validity; the report names the
+                         snapshot id. Never fetched: the file is yours (see --prices-import).
+      --prices-import <file> --format <openrouter|litellm|agentmeter>
+                         Read a model list or price file you downloaded yourself and write
+                         it as an unchangeable snapshot (<data dir>/prices/<id>.json, id =
+                         start of its SHA-256). Reads a file, uses no network. Also:
+                         --retrieved-at <date> (default: today), --source <text>,
+                         --source-url <url>, and --fx-rate <EUR per unit> with --fx-date and
+                         --fx-source for a snapshot in another currency.
+      --prices-diff <a> <b>
+                         What differs between two snapshots, both named by id and hash.
       --ai-report        A compact, machine-readable diagnosis for an AI to evaluate (JSON, own
                          layout): the top findings of --findings and, where you also give them,
                          of --tool-calls, --skills and --instructions, each with what was
@@ -741,6 +1128,127 @@ mod tests {
             &["--delete-capture"],
             &["--compare-captures", "a"],
             &["--captures", "--delete-capture", "a"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn budget_stands_alone_and_takes_a_month_and_a_config() {
+        let Invocation::Run(options) =
+            run(&["--budget", "--month", "2026-10", "--config", "a.toml"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.budget && !options.summary);
+        assert_eq!(options.month, Some((2026, 10)));
+        assert_eq!(options.config.as_deref(), Some("a.toml"));
+        for bad in [
+            &["--month", "2026-10"][..],
+            &["--config", "a.toml"],
+            &["--budget", "--month", "2026-13"],
+            &["--budget", "--month"],
+            &["--budget", "--since", "7d"],
+            &["--budget", "--project", "x"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn economics_stands_alone_takes_a_month_a_config_and_hit_rate_levels() {
+        let Invocation::Run(options) = run(&[
+            "--economics",
+            "--month",
+            "2026-11",
+            "--config",
+            "a.toml",
+            "--cache-hit",
+            "90,50",
+        ]) else {
+            panic!("expected a run");
+        };
+        assert!(options.economics && !options.budget && !options.summary);
+        assert_eq!(options.month, Some((2026, 11)));
+        assert_eq!(options.cache_hit, [50, 90]);
+        let Invocation::Run(options) = run(&["--economics"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.cache_hit.is_empty());
+        for bad in [
+            &["--economics", "--since", "7d"][..],
+            &["--economics", "--project", "x"],
+            &["--economics", "--save-daily"],
+            &["--cache-hit", "50"],
+            &["--economics", "--cache-hit", "101"],
+            &["--economics", "--cache-hit", "x"],
+            &["--economics", "--cache-hit"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn price_import_and_diff_stand_alone_and_need_their_format() {
+        let ok = ["--prices-import", "f.json", "--format", "litellm"];
+        let Invocation::Run(options) = run(&ok) else {
+            panic!("import parses");
+        };
+        assert!(!options.summary && options.import.file.as_deref() == Some("f.json"));
+        for bad in [
+            &["--prices-import", "f.json"][..],
+            &["--prices-import", "f.json", "--format", "csv"],
+            &["--format", "litellm"],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "litellm",
+                "--budget",
+            ],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "litellm",
+                "--fx-rate",
+                "0.9",
+            ],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "agentmeter",
+                "--retrieved-at",
+                "2026-10-01",
+            ],
+            &["--prices-diff", "a"],
+            &["--prices-diff", "a", "b", "--findings"],
+            &["--save-daily", "--prices", "x"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+        assert!(matches!(
+            run(&["--prices-diff", "a", "b"]),
+            Invocation::Run(_)
+        ));
+        assert!(matches!(
+            run(&["--budget", "--prices", "x"]),
+            Invocation::Run(_)
+        ));
+    }
+
+    #[test]
+    fn save_daily_writes_alone() {
+        let Invocation::Run(options) = run(&["--save-daily"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.save_daily && !options.summary);
+        for bad in [
+            &["--save-daily", "--budget"][..],
+            &["--save-daily", "--since", "7d"],
+            &["--save-daily", "--project", "x"],
+            &["--save-daily", "--captures"],
         ] {
             assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
         }

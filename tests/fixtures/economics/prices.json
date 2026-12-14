@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "retrieved_at": "2026-11-01",
+  "source": "synthetic test prices (made up, not a price list)",
+  "currency": "USD",
+  "fx": { "from": "USD", "to": "EUR", "rate": 0.5, "date": "2026-11-01", "source": "synthetic", "kind": "user" },
+  "entries": [
+    {
+      "model": "m-eco", "origin": "manual", "quality": "listed", "source": "synthetic",
+      "retrieved_at": "2026-11-01", "valid_from": null, "valid_to": null,
+      "rates": { "input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_write_5m": 5.0, "cache_write_1h": 8.0 }
+    },
+    {
+      "model": "m-eco2", "origin": "manual", "quality": "listed", "source": "synthetic",
+      "retrieved_at": "2026-11-01", "valid_from": null, "valid_to": null,
+      "rates": { "input": 2.0, "output": 10.0, "cache_read": 0.2, "cache_write_5m": 2.5, "cache_write_1h": 4.0 }
+    }
+  ]
+}

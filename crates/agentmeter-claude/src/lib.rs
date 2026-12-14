@@ -14,15 +14,16 @@ pub mod settings;
 pub mod skills;
 
 use agentmeter_core::model::{
-    AgentLink, AgentRun, Compaction, Dataset, ReadStats, Request, SessionStart,
+    AgentLink, AgentRun, CacheMiss, Compaction, Dataset, ReadStats, Request, SessionStart,
+    ToolEstimatedCost, ToolModelState, ToolSessionState,
 };
 use agentmeter_core::time::parse_iso_ms;
 use agentmeter_core::toolcalls::{ToolData, ToolEvent, ToolKind, ToolStats, ToolStatus};
 use raw::{
-    RawAgentResult, RawAttachment, RawBlock, RawCompact, RawLine, RawMessage, RawRunUsage,
-    RawToolMessage, ToolContent,
+    RawAgentMeta, RawAgentResult, RawAttachment, RawBlock, RawCompact, RawLine, RawMessage,
+    RawRunUsage, RawToolMessage, ToolContent,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -56,7 +57,6 @@ const KNOWN_TYPES: &[&str] = &[
 
 /// Fields of `usage` that are known; the token counts are read, the rest is expected and unused.
 const KNOWN_USAGE_FIELDS: &[&str] = &[
-    "output_tokens_details",
     "server_tool_use",
     "service_tier",
     "inference_geo",
@@ -165,6 +165,10 @@ struct Reader {
     files: Vec<String>,
     session_starts: Vec<SessionStart>,
     agent_links: Vec<AgentLink>,
+    /// The parent agent an agent's meta file names, by the agent's log file index.
+    meta_parents: HashMap<usize, String>,
+    /// Reasons the log gives for cache misses, by message id.
+    cache_misses: BTreeMap<String, CacheMiss>,
     /// Finished agent runs by (agent, end, duration): a resumed session copies the records.
     agent_runs: HashSet<(Option<String>, i64, u64)>,
     source: usize,
@@ -174,11 +178,25 @@ struct Reader {
     results: HashMap<String, (ToolStatus, Option<u64>)>,
     tool_seq: u64,
     tool_duplicates: u64,
+    /// `cost-state` per session: the totals are cumulative, so the largest cost per model is the
+    /// last state. Never summed over entries.
+    cost_states: BTreeMap<String, CostState>,
+}
+
+#[derive(Default)]
+struct CostState {
+    by_model: BTreeMap<String, ToolModelState>,
+    unknown_model_cost: bool,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
 }
 
 /// What one file showed about how it begins.
 #[derive(Default)]
 struct FileFacts {
+    /// Time of the latest line with a timestamp: where a `cost-state` entry, which has none,
+    /// was written.
+    last_time_ms: Option<i64>,
     usage_lines: u64,
     /// `parentUuid` of the first user or assistant line; `None` until one was seen.
     first_message_is_root: Option<bool>,
@@ -237,6 +255,9 @@ impl Reader {
             if let Some(version) = line.version.as_deref() {
                 self.stats.note_version(version);
             }
+            if let Some(time) = line.timestamp.as_deref().and_then(parse_iso_ms) {
+                facts.last_time_ms = Some(time);
+            }
             let session = line
                 .session_id
                 .clone()
@@ -283,6 +304,7 @@ impl Reader {
                 }
                 Some("attachment") => self.run_notice(&line),
                 Some("system") => self.system(&line, session, project, source),
+                Some("cost-state") => self.cost_state(&line, session, facts.last_time_ms),
                 Some(kind) if KNOWN_TYPES.contains(&kind) => {}
                 Some(kind) => *self.stats.unknown_types.entry(kind.to_owned()).or_default() += 1,
                 None => {
@@ -303,11 +325,21 @@ impl Reader {
                 .position(|c| *c == "subagents")
                 .filter(|at| *at >= 2)
                 .map(|at| parts[at - 1].to_string_lossy().into_owned());
+            let meta = read_agent_meta(path);
+            if let Some(id) = meta.parent_agent_id.filter(|id| !id.is_empty()) {
+                self.meta_parents.insert(source, agent_name(&id));
+            }
             self.agent_links.push(AgentLink {
                 source,
                 agent: file_stem,
                 basis: parent.as_ref().map(|_| "session_folder"),
                 parent,
+                agent_type: meta.agent_type.filter(|t| !t.is_empty()),
+                spawn_depth: meta.spawn_depth,
+                requested_model: meta
+                    .model
+                    .and_then(|m| m.as_str().map(str::to_owned))
+                    .filter(|m| !m.is_empty()),
             });
         } else {
             let reason = if facts.foreign_session {
@@ -326,6 +358,35 @@ impl Reader {
                 cwd: facts.cwd,
                 parent: facts.parent,
             });
+        }
+    }
+
+    /// A `cost-state` line: the tool's own cumulative cost per model for the session.
+    fn cost_state(&mut self, line: &RawLine, session: String, written_ms: Option<i64>) {
+        self.stats.cost_state_entries += 1;
+        let state = self.cost_states.entry(session).or_default();
+        state.unknown_model_cost |= line.has_unknown_model_cost.unwrap_or(false);
+        // Each process restarts the counter; the latest entry holds the latest process's figures.
+        if let Some(start) = line.start_time.as_ref().and_then(serde_json::Value::as_i64) {
+            state.start_ms = Some(state.start_ms.map_or(start, |s| s.max(start)));
+        }
+        if let Some(written) = written_ms {
+            state.end_ms = Some(state.end_ms.map_or(written, |e| e.max(written)));
+        }
+        for (model, usage) in line.model_usage.iter().flatten() {
+            // Cumulative: the largest value of each field is the last state.
+            let at = state.by_model.entry(model.clone()).or_default();
+            at.cost_usd = at.cost_usd.max(usage.cost_usd.unwrap_or(0.0));
+            at.input = at.input.max(usage.input.unwrap_or(0));
+            at.output = at.output.max(usage.output.unwrap_or(0));
+            at.cache_read = at.cache_read.max(usage.cache_read.unwrap_or(0));
+            at.cache_write = at.cache_write.max(usage.cache_creation.unwrap_or(0));
+            let max = |old: Option<u64>, new: Option<u64>| match (old, new) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            at.cache_write_5m = max(at.cache_write_5m, usage.cache_creation_5m);
+            at.cache_write_1h = max(at.cache_write_1h, usage.cache_creation_1h);
         }
     }
 
@@ -353,6 +414,23 @@ impl Reader {
             return;
         };
         facts.usage_lines += 1;
+        if let (Some(id), Some(miss)) = (
+            message.id.as_deref().filter(|id| !id.is_empty()),
+            message
+                .diagnostics
+                .and_then(|d| d.cache_miss_reason)
+                .and_then(|m| {
+                    Some((
+                        m.kind.filter(|k| !k.is_empty())?,
+                        m.cache_missed_input_tokens,
+                    ))
+                }),
+        ) {
+            self.cache_misses.entry(id.to_owned()).or_insert(CacheMiss {
+                reason: miss.0,
+                missed_tokens: miss.1,
+            });
+        }
         for field in usage.rest.keys() {
             if !KNOWN_USAGE_FIELDS.contains(&field.as_str()) {
                 *self
@@ -388,6 +466,13 @@ impl Reader {
             cache_write_1h: write_1h,
             output: usage.output_tokens.unwrap_or(0),
             window: None,
+            thinking: usage.output_tokens_details.and_then(|d| d.thinking_tokens),
+            speed: usage.speed.filter(|s| !s.is_empty()),
+            inference_geo: usage.inference_geo.filter(|g| !g.is_empty()),
+            web_search: usage
+                .server_tool_use
+                .and_then(|t| t.web_search_requests)
+                .unwrap_or(0),
         };
         // Placeholder lines without any usage (synthetic messages) are not requests.
         if token_sum(&request) == 0 {
@@ -666,6 +751,59 @@ impl Reader {
         self.stats.cache_write_measured = !requests.is_empty();
         self.stats.requests_without_model =
             requests.iter().filter(|r| r.model.is_empty()).count() as u64;
+        // An agent started by another agent names it in its meta file: that is the closer parent
+        // than the session folder. Used only when the named agent's log was read, so a chain
+        // never ends at an id that is no session.
+        let known: HashSet<String> = self.agent_links.iter().map(|l| l.agent.clone()).collect();
+        for link in &mut self.agent_links {
+            if let Some(parent) = self.meta_parents.remove(&link.source)
+                && known.contains(&parent)
+            {
+                link.parent = Some(parent);
+                link.basis = Some("agent_meta");
+            }
+        }
+        for r in &requests {
+            if let Some(speed) = &r.speed {
+                *self.stats.request_speeds.entry(speed.clone()).or_default() += 1;
+            }
+            if let Some(geo) = &r.inference_geo {
+                *self
+                    .stats
+                    .request_inference_geos
+                    .entry(geo.clone())
+                    .or_default() += 1;
+            }
+            self.stats.web_search_requests += r.web_search;
+        }
+        self.stats.cost_state_sessions = self.cost_states.len() as u64;
+        self.stats.cost_state_sessions_unknown_model_cost = self
+            .cost_states
+            .values()
+            .filter(|c| c.unknown_model_cost)
+            .count() as u64;
+        if !self.cost_states.is_empty() {
+            let mut by_model: BTreeMap<String, f64> = BTreeMap::new();
+            for state in self.cost_states.values() {
+                for (model, at) in &state.by_model {
+                    *by_model.entry(model.clone()).or_default() += at.cost_usd;
+                }
+            }
+            self.stats.tool_estimated_cost = Some(ToolEstimatedCost {
+                label: ToolEstimatedCost::LABEL,
+                usd: by_model.values().sum(),
+                by_model,
+            });
+        }
+        let kept: HashSet<&str> = requests.iter().map(|r| r.message_id.as_str()).collect();
+        self.cache_misses.retain(|id, _| kept.contains(id.as_str()));
+        for miss in self.cache_misses.values() {
+            *self
+                .stats
+                .cache_miss_reasons
+                .entry(miss.reason.clone())
+                .or_default() += 1;
+        }
         let mut agent_runs = Vec::new();
         let mut agent_runs_unlinked = 0;
         for (agent, end_ms, duration_ms) in self.agent_runs {
@@ -679,6 +817,17 @@ impl Reader {
             }
         }
         agent_runs.sort_by(|a, b| (a.end_ms, &a.agent).cmp(&(b.end_ms, &b.agent)));
+        let tool_states = self
+            .cost_states
+            .iter()
+            .map(|(session, state)| ToolSessionState {
+                session: session.clone(),
+                models: state.by_model.clone(),
+                unknown_model_cost: state.unknown_model_cost,
+                start_ms: state.start_ms,
+                end_ms: state.end_ms,
+            })
+            .collect();
         Dataset {
             requests,
             compactions,
@@ -687,9 +836,27 @@ impl Reader {
             agent_links: self.agent_links,
             agent_runs,
             agent_runs_unlinked,
+            cache_misses: self.cache_misses,
+            rate_limits: Vec::new(),
+            tool_states,
             stats: self.stats,
         }
     }
+}
+
+/// The type, spawn depth, parent and requested model of an agent from the `.meta.json` beside its log; empty when
+/// the file is missing or unreadable.
+fn read_agent_meta(log: &Path) -> RawAgentMeta {
+    let none = RawAgentMeta {
+        agent_type: None,
+        spawn_depth: None,
+        parent_agent_id: None,
+        model: None,
+    };
+    File::open(log.with_extension("meta.json"))
+        .ok()
+        .and_then(|f| serde_json::from_reader(BufReader::new(f)).ok())
+        .unwrap_or(none)
 }
 
 /// The name of an agent's log file for the id the log gives in a result or notice.

@@ -40,6 +40,17 @@ pub struct ModelRow {
     pub requests: u64,
 }
 
+/// The part of the output the model spent thinking, over the requests whose log records it.
+#[derive(Debug, Serialize)]
+pub struct Thinking {
+    pub tokens: u64,
+    /// Output of the requests that record their thinking; the share is taken over these only.
+    pub output: u64,
+    /// Requests that record their thinking.
+    pub requests: u64,
+    pub share_pct: f64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Summary {
     pub requests: u64,
@@ -53,10 +64,15 @@ pub struct Summary {
     pub cache_write_5m: u64,
     pub cache_write_1h: u64,
     pub output: u64,
+    /// `null` when no request records its thinking tokens.
+    pub thinking: Option<Thinking>,
     pub cache_read_pct: f64,
     pub compactions: CompactionSummary,
     pub days: Vec<DayRow>,
     pub models: Vec<ModelRow>,
+    /// Provider rate-limit readings of the period (Codex); empty when the log has none. Filled by
+    /// the caller from the dataset, not by [`summarize`].
+    pub rate_limits: Vec<crate::limits::RateWindow>,
 }
 
 pub fn summarize(requests: &[&Request], compactions: &[&Compaction]) -> Summary {
@@ -79,6 +95,7 @@ pub fn summarize(requests: &[&Request], compactions: &[&Compaction]) -> Summary 
         cache_write_5m: 0,
         cache_write_1h: 0,
         output: 0,
+        thinking: None,
         cache_read_pct: 0.0,
         compactions: CompactionSummary {
             total: compactions.len() as u64,
@@ -99,6 +116,7 @@ pub fn summarize(requests: &[&Request], compactions: &[&Compaction]) -> Summary 
         },
         days: Vec::new(),
         models: Vec::new(),
+        rate_limits: Vec::new(),
     };
     if !compactions.is_empty() {
         let sum: u64 = compactions.iter().map(|c| c.tokens_before).sum();
@@ -115,6 +133,17 @@ pub fn summarize(requests: &[&Request], compactions: &[&Compaction]) -> Summary 
         summary.cache_write_5m += r.cache_write_5m;
         summary.cache_write_1h += r.cache_write_1h;
         summary.output += r.output;
+        if let Some(thinking) = r.thinking {
+            let t = summary.thinking.get_or_insert(Thinking {
+                tokens: 0,
+                output: 0,
+                requests: 0,
+                share_pct: 0.0,
+            });
+            t.tokens += thinking;
+            t.output += r.output;
+            t.requests += 1;
+        }
         let day = days.entry(format_day(r.time_ms)).or_default();
         day[0] += 1;
         day[1] += r.context();
@@ -127,6 +156,9 @@ pub fn summarize(requests: &[&Request], compactions: &[&Compaction]) -> Summary 
     summary.input =
         summary.fresh + summary.cache_read + summary.cache_write_5m + summary.cache_write_1h;
     summary.cache_read_pct = percent(summary.cache_read, summary.input);
+    if let Some(t) = &mut summary.thinking {
+        t.share_pct = percent(t.tokens, t.output);
+    }
     summary.days = days
         .into_iter()
         .map(
@@ -282,7 +314,27 @@ mod tests {
             cache_write_1h: 0,
             output: 1,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
+    }
+
+    #[test]
+    fn thinking_share_counts_only_requests_that_record_it() {
+        let mut a = request("a", 0, 1, 1, 0);
+        a.output = 100;
+        a.thinking = Some(40);
+        let mut b = request("a", 1, 1, 1, 0);
+        b.output = 300;
+        let none = summarize(&[&b], &[]);
+        assert!(none.thinking.is_none());
+        let summary = summarize(&[&a, &b], &[]);
+        let t = summary.thinking.expect("one request records thinking");
+        assert_eq!((t.tokens, t.output, t.requests), (40, 100, 1));
+        assert!((t.share_pct - 40.0).abs() < 1e-9);
+        assert_eq!(summary.output, 400);
     }
 
     #[test]

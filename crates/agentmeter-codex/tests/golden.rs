@@ -227,3 +227,41 @@ fn forked_rollout_does_not_inherit_the_parents_running_total() {
     assert_eq!((d.requests[0].context(), d.requests[0].output), (300, 40));
     assert_eq!(d.stats.usage_delta_mismatches, 1);
 }
+
+#[test]
+fn rate_limit_readings_and_reasoning_are_read_beside_the_usage() {
+    let d = load("codex-rate-limits");
+    // Reasoning is the part of the output the log records per request.
+    assert_eq!(d.requests.len(), 3);
+    assert_eq!(
+        d.requests.iter().map(|r| r.thinking).collect::<Vec<_>>(),
+        [Some(30), Some(50), Some(0)]
+    );
+    // 10:00:20 repeats the 10:00:10 reading except for a one-second jitter of the reset time,
+    // which is a new reading; the unchanged 5 h share of the third event is kept too (95 -> 100).
+    let five_h: Vec<_> = d
+        .rate_limits
+        .iter()
+        .filter(|s| s.window_minutes == 300)
+        .collect();
+    assert_eq!(
+        five_h.iter().map(|s| s.used_percent).collect::<Vec<_>>(),
+        [20.0, 20.0, 95.0, 100.0, 5.0]
+    );
+    let week: Vec<_> = d
+        .rate_limits
+        .iter()
+        .filter(|s| s.window_minutes == 10080)
+        .collect();
+    assert_eq!(
+        week.iter().map(|s| s.used_percent).collect::<Vec<_>>(),
+        [40.0, 41.0, 42.0, 43.0],
+        "an unchanged weekly reading is kept once"
+    );
+    assert_eq!(
+        five_h[3].reached.as_deref(),
+        Some("workspace_owner_credits_depleted")
+    );
+    assert_eq!(five_h[0].resets_at_ms, Some(1_793_000_000_000));
+    assert_eq!(five_h[0].limit, "codex");
+}

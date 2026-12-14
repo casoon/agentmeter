@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "retrieved_at": "2026-10-01",
+  "source": "synthetic test table",
+  "currency": "EUR",
+  "fx": null,
+  "entries": [
+    {
+      "model": "m-tier",
+      "origin": "manual",
+      "quality": "assumed",
+      "source": "made up",
+      "retrieved_at": "2026-10-01",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": {
+        "input": 1.0,
+        "output": 5.0
+      },
+      "tiers": [
+        {
+          "min_prompt_tokens": 100000,
+          "rates": {
+            "input": 5.0,
+            "output": 25.0
+          }
+        }
+      ]
+    },
+    {
+      "model": "m-fast",
+      "origin": "manual",
+      "quality": "assumed",
+      "source": "made up",
+      "retrieved_at": "2026-10-01",
+      "valid_from": "2026-10-01",
+      "valid_to": null,
+      "rates": {
+        "input": 4.0,
+        "output": 20.0
+      },
+      "modifiers": [
+        {
+          "speed": "fast",
+          "multiplier": 2.0
+        },
+        {
+          "geo": "us",
+          "multiplier": 1.1
+        }
+      ]
+    }
+  ]
+}

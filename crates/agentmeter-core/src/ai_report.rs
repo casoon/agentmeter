@@ -200,7 +200,7 @@ pub struct Input<'a> {
     pub limit: usize,
 }
 
-/// A text from the machine: one line, no control characters, at most [`TEXT_MAX`] characters,
+/// A text from the machine: one line, no control characters, at most `TEXT_MAX` characters,
 /// the home directory shortened.
 pub fn clean(text: &str, home: Option<&str>) -> String {
     let shortened = match home.filter(|h| !h.is_empty() && *h != "/") {

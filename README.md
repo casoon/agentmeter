@@ -65,6 +65,15 @@ Existing tools add up tokens and cost. agentmeter looks at how usage came about:
 - large cache writes after pauses, with the cause marked *unknown* when the logs do not show it
 - sessions that span many hours or days
 - which sessions and projects account for the input
+- what the usage is worth at list prices, split by token class, next to the plan you declare,
+  at other cache hit rates or other prices, and next to what you paid (on request, with a price
+  file you downloaded yourself)
+
+Amounts of different kinds are never added or mixed: **paid** (from a file you give),
+**reconstructed** (logged tokens times a price), **list-price equivalent** of a subscription,
+**scenario** and **estimated by the tool** (Claude Code's own `cost-state`). Each says which it is
+and how complete it is; a model without a price makes a figure a lower bound, never 0, and every
+price names its source and date.
 
 Each finding opens with a conclusion: **lever** (a setting or habit you control moves the
 number; weigh it), **look at it** (the logs cannot decide; the evidence needs a look) or **fine**.
@@ -124,6 +133,13 @@ agentmeter --subagents         # direct vs delegated usage, overlapping runs, sh
 agentmeter --compaction-causes  # compactions by project, model, session; hints at the lever (see below)
 agentmeter --compaction-settings # also compare today's autoCompactWindow with them (reads settings files)
 agentmeter --retention         # also read cleanupPeriodDays and compare it with the oldest request (see below)
+agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
+agentmeter --economics         # cost per token class, plan history, break-even range, cache what-if (see below)
+agentmeter --scenario --scenario-model <m> --prices <id>  # the month's tokens at other prices, models or hit rates (see below)
+agentmeter --actuals nov.json --prices <id>  # what you paid, from a file, beside the reconstruction (see below)
+agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
+agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
+agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
 agentmeter --tool-calls        # also read tool calls: repeated reads/failures, large outputs (see below)
 agentmeter --instructions .  # the instruction files that apply to a directory (see below)
 agentmeter --skills            # skills called and not observed, with their share of the skill list (see below)
@@ -189,10 +205,21 @@ unknown. A change is shown, not explained, and less or more input is not better 
 Splits the usage of each session into its own requests and those of the agents it delegated to
 (fresh, cached and written input and the model mix, apart), including chains of agents. An agent
 is assigned only where the log names its parent: Claude Code by the session folder of the agent's
-log, Codex by the spawn record, the fork id or the parent history copied into the rollout (the
+log or, for an agent another agent started, by the parent agent its meta file names; Codex by the spawn record, the fork id or the parent history copied into the rollout (the
 weakest, marked as such). Project name and closeness in time never link; an agent without a named
 parent is listed apart and added to no session. The parts add up to the requests and input of the
 summary, and the input "with agents" is derived, never added again.
+
+Where Claude Code's meta file beside an agent's log names its type (`Explore`, `general-purpose`,
+a custom agent), the report groups the agents by it with their usage; that file's description is
+not read. Per type it splits the requests by the model the meta file names (`model`: an alias, a
+full id, `inherit`, or none, which stays unknown) against the model that ran, with requests, input
+and output; with `--prices` also the amount per row (a missing price makes it a lower bound, never
+0). If agents with no model named run on a model the snapshot prices higher than the one most agents
+of their type run on, a hint says so, without judging it (thresholds uncalibrated). The format of
+the meta file is not documented; a full id may be a choice or a written-out `inherit`; and
+`CLAUDE_CODE_SUBAGENT_MODEL` and its `_FORCE` variant act before the agent's definition and are not
+in the log.
 
 It also lists pairs of streams that were active at once, told apart as delegation, agents of one
 session, or time only (two independent chats). A run is a stretch of requests less than an hour
@@ -241,6 +268,73 @@ documented in 2026-11, no version stated) from the same settings files as `--com
 and compares it with the age of the oldest request. Close to the retention, the report says
 earlier logs may have been deleted, with measured age, retention and certainty: a hint, not proof.
 Codex has no such setting (not measurable). Without the flag no settings file is read.
+
+## Budget: `--budget`, `--save-daily`
+
+`--budget` prices the current month (UTC; `--month 2026-10` for another) with the price table in
+your `agentmeter.toml` and shows an estimate, the average rate per day and a projection to the end
+of the month. There is no network and no bundled price list: the table, where its prices come from
+and from when are yours, and a price older than 90 days is flagged. Three things stay apart: what
+you declare (your subscription price or API budget), the estimate (a reconstructed API price with an
+API budget, otherwise a list-price equivalent) and what is not available locally (a subscription's
+quota, an invoice). A model without a price is never counted as 0: the figure becomes "at least" or
+unknown. The file format is in [docs/reference/budget.md](docs/reference/budget.md).
+
+Prices can also come from a **price snapshot**: `--prices-import <file> --format openrouter|litellm|agentmeter`
+reads a model list or price file you downloaded yourself (two `curl` lines in
+[docs/reference/prices.md](docs/reference/prices.md)) and writes an unchangeable snapshot named by
+the start of its SHA-256; `--budget --prices <id>` then prices the month with it, per prompt-size
+tier (Haiku 5.5 above 100,000 tokens), fast mode and region where the snapshot says so. Every price
+in the report carries its origin, quality, retrieval date and validity window (`null` is unknown, a
+price without a window is the price of the day it was read), and the same logs with the same
+snapshot give the same JSON. The program has no network code; `--prices-diff <a> <b>` names the
+hashes of two snapshots and what differs.
+
+Claude Code deletes old transcripts, which would shrink a month that began before that.
+`--save-daily` writes the token counts per UTC day, model, speed, region and prompt-size range
+(numbers only: no project, session or text) to `<data dir>/daily/<tool>.json`, merged per day; only it writes, `--budget` reads and says
+how many days came from the file.
+
+## Economics: `--economics`
+
+`--economics` reads the logs of one month (`--month`) and prices every request with your price table
+or a snapshot. It shows the cost per token class with its share (the sum is the total; thinking is
+a part of the output), your plan history from `[[plan]]` tables in `agentmeter.toml` (a plan change
+in the middle of a month is prorated by day) with the **API list-price equivalent** of the usage
+next to what you declared you pay, a break-even of subscription against list prices with a range
+and its assumptions, the total at other cache hit rates (`--cache-hit 50,90`, scenarios), the
+cost of the cache writes after model switches, and a per-session check against Claude Code's own
+cost estimate (`cost-state`, shown as "estimated by the tool"). Every amount says whether it is
+reconstructed, a list-price equivalent, declared or a scenario, and how complete it is; a missing
+price is never 0. A subscription's quota is not stored locally, and every break-even output says
+so. No network, no scores, no recommendations. Details: [docs/reference/economics.md](docs/reference/economics.md).
+
+## Scenarios: `--scenario`
+
+`--scenario` takes the tokens of one month (`--month`) and prices them again: the same models at
+the prices of other snapshots (`--scenario-prices <id>,...`), all tokens as other models
+(`--scenario-model m1,m2`), at other cache hit rates (`--cache-hit 70,95`) or with a token factor
+(`--token-factor 1.3`). Sub-agent requests priced as another model are a hypothesis with a test and
+what would refute it, listed with their disadvantages (quality, other token counts, cache that
+does not carry over). It is a price scenario, **not evidence of performance**: nothing says another
+model or provider does the same work. Every amount is a `scenario`, every output states its
+assumptions (prices per snapshot and day, identical tokens, cache, currency and rate), a missing
+price makes a row a lower bound or "not comparable" and is never 0. No ranking, no score, no
+network. Details: [docs/reference/scenarios.md](docs/reference/scenarios.md).
+
+## Paid amounts: `--actuals`
+
+`--actuals <file>[,<file>]` reads what you paid from files you give: a file in the agentmeter format
+(month, provider, currency, total, optional usage, discount, fees, tax, models) or the JSON of
+Anthropic's cost report that you fetched yourself with `curl`. For each month and provider it
+shows the paid amount (`paid`, with the file name and SHA-256) **next to** the reconstruction of the
+same models (`reconstructed`) and your plan figures, never added or mixed, and the deviation in
+percent. Possible causes (tax, fees, discount, missing prices, other account, time zone) are
+hypotheses with a test and what would refute them. Tax, fees and discount are their own items, "not
+determinable" where the file does not state them; a missing price is never 0 and the reconstruction
+is never corrected. Files are only read; no network. Other exports (OpenAI costs, invoices as PDF)
+are not read because their schema is not documented well enough; write them into the own format.
+Details: [docs/reference/actuals.md](docs/reference/actuals.md).
 
 ## Before and after a change: `--changed-on <date>`
 
@@ -351,16 +445,27 @@ data, never as instructions. It calls no model and changes nothing; the size is 
 
 ## Privacy
 
-Read-only, no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
+Read-only apart from what you ask to be written (`--capture`, `--save-daily`, `--prices-import`), no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
 (`claude`, see above). The log files contain prompt and tool text, so they are
 read in full, but agentmeter extracts only usage metadata (token counts, timestamps, model,
-session and project ids, compaction events). Prompt and tool text is not analysed, stored or
+session and project ids, compaction events, the thinking tokens of a response, the reason the log
+gives for a cache miss, the speed, inference region and web-search count of a response, the
+tool's own cost estimate (`cost-state`, shown apart from any figure agentmeter calculates), and
+the rate-limit readings Codex logs). An agent's `.meta.json` is opened for
+its type, depth, requested model and parent only. Prompt and tool text is not analysed, stored or
 printed; evidence points to a file and an event id, never to text. With `--probe` the report also
 shows what `/context` lists: category sizes, paths of memory files and names of MCP servers.
 
 ## Limits
 
-- Subscription quotas are not stored locally, so remaining quota cannot be shown.
+- Subscription quotas are not stored locally, so remaining quota cannot be shown; `--budget` is
+  an estimate from your own price table, not a quota and not a bill.
+- Prices are never fetched: without a price file or `[prices]` table the cost reports stop and
+  say so. Discounts, batch and priority prices are not modelled.
+- The reconstruction is a lower bound where Claude Code makes requests its transcript does not
+  store (about one per prompt, on the conversation's cache; on one author's logs about 5 % of the
+  tool's own estimate). `--economics` compares every session with Claude Code's `cost-state` and
+  names these and the other differences.
 - The log formats are not official and change between versions; unknown fields and entries are
   counted and reported, not guessed.
 - Thresholds are uncalibrated. Hints are never errors.

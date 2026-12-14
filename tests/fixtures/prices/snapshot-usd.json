@@ -1,0 +1,66 @@
+{
+  "created_at": "2026-12-14T09:24:25Z",
+  "currency": "USD",
+  "entries": [
+    {
+      "model": "m-large",
+      "modifiers": [
+        {
+          "multiplier": 2.0,
+          "speed": "fast"
+        }
+      ],
+      "origin": "provider_page",
+      "quality": "listed",
+      "rates": {
+        "cache_read": 1.5,
+        "cache_write_1h": 30.0,
+        "cache_write_5m": 18.75,
+        "input": 15.0,
+        "output": 75.0
+      },
+      "retrieved_at": "2026-10-01",
+      "source": "synthetic page",
+      "tiers": [
+        {
+          "min_prompt_tokens": 100000,
+          "rates": {
+            "cache_read": 3.0,
+            "cache_write_1h": 60.0,
+            "cache_write_5m": 37.5,
+            "input": 30.0,
+            "output": 150.0
+          }
+        }
+      ],
+      "valid_from": "2026-10-01",
+      "valid_to": null
+    },
+    {
+      "model": "m-code",
+      "origin": "manual",
+      "quality": "assumed",
+      "rates": {
+        "input": 3.0,
+        "output": 15.0
+      },
+      "retrieved_at": "2026-10-01",
+      "source": "synthetic",
+      "valid_from": null,
+      "valid_to": null
+    }
+  ],
+  "fx": {
+    "date": "2026-10-01",
+    "from": "USD",
+    "kind": "user",
+    "rate": 0.9,
+    "source": "synthetic",
+    "to": "EUR"
+  },
+  "retrieved_at": "2026-10-01",
+  "schema_version": 1,
+  "sha256": "62f4b0c640c294679e539bba1c879fe9177ccc25715f8fa7dedf2c37f1f6fd86",
+  "snapshot_id": "62f4b0c640c29467",
+  "source": "synthetic test snapshot (made-up prices)"
+}

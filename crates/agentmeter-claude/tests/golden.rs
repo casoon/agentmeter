@@ -217,3 +217,145 @@ fn progress_counts_every_file_up_to_the_total() {
     });
     assert_eq!(calls, [(0, 2), (1, 2), (2, 2)]);
 }
+
+#[test]
+fn agent_meta_gives_type_depth_and_the_closer_parent() {
+    let d = load("epoch-agent-meta");
+    let link = |name: &str| d.agent_links.iter().find(|l| l.agent == name).unwrap();
+    let a1 = link("agent-a1");
+    assert_eq!(
+        (
+            a1.agent_type.as_deref(),
+            a1.spawn_depth,
+            a1.parent.as_deref(),
+            a1.basis
+        ),
+        (
+            Some("Explore"),
+            Some(1),
+            Some("sess-1"),
+            Some("session_folder")
+        )
+    );
+    // The meta file names agent a1 as the parent, and a1's log was read.
+    let a2 = link("agent-a2");
+    assert_eq!(
+        (
+            a2.agent_type.as_deref(),
+            a2.spawn_depth,
+            a2.parent.as_deref(),
+            a2.basis
+        ),
+        (
+            Some("general-purpose"),
+            Some(2),
+            Some("agent-a1"),
+            Some("agent_meta")
+        )
+    );
+    // The named parent's log is not there: the session folder stays the parent.
+    let a3 = link("agent-a3");
+    assert_eq!(
+        (a3.parent.as_deref(), a3.basis),
+        (Some("sess-1"), Some("session_folder"))
+    );
+    // No meta file: nothing is claimed.
+    let a4 = link("agent-a4");
+    assert_eq!((a4.agent_type.as_deref(), a4.spawn_depth), (None, None));
+    assert_eq!(a4.requested_model, None);
+}
+
+#[test]
+fn agent_meta_gives_the_requested_model_as_written_and_nothing_when_missing() {
+    let d = load("epoch-agent-meta");
+    let requested = |name: &str| {
+        d.agent_links
+            .iter()
+            .find(|l| l.agent == name)
+            .unwrap()
+            .requested_model
+            .as_deref()
+    };
+    assert_eq!(requested("agent-a1"), Some("sonnet"));
+    assert_eq!(requested("agent-a2"), Some("claude-opus-5-5"));
+    assert_eq!(requested("agent-a3"), Some("inherit"));
+    // No meta file: unknown, not inherit.
+    assert_eq!(requested("agent-a4"), None);
+}
+
+#[test]
+fn thinking_tokens_and_cache_miss_reasons_are_read_without_changing_requests() {
+    let d = load("epoch-agent-meta");
+    let by_id = |id: &str| d.requests.iter().find(|r| r.message_id == id).unwrap();
+    assert_eq!(by_id("msg_1").thinking, Some(40));
+    assert_eq!(by_id("msg_2").thinking, None);
+    // The streaming copy without diagnostics merged into msg_2; its reason is kept once.
+    assert_eq!(by_id("msg_2").output, 300);
+    let miss = &d.cache_misses["msg_2"];
+    assert_eq!(
+        (miss.reason.as_str(), miss.missed_tokens),
+        ("messages_changed", Some(900))
+    );
+    assert_eq!(d.cache_misses["msg_3"].missed_tokens, None);
+    assert_eq!(d.cache_misses.len(), 2);
+    assert_eq!(d.stats.cache_miss_reasons["messages_changed"], 1);
+    assert_eq!(d.stats.cache_miss_reasons["unavailable"], 1);
+    assert!(d.stats.unknown_usage_fields.is_empty());
+}
+
+#[test]
+fn cost_state_is_counted_and_the_last_cumulative_state_per_session_is_used() {
+    let d = load("cost-state");
+    // Four lines in two sessions; summing them would count the cumulative totals twice.
+    assert_eq!(d.stats.cost_state_entries, 4);
+    assert_eq!(d.stats.cost_state_sessions, 2);
+    assert_eq!(d.stats.cost_state_sessions_unknown_model_cost, 1);
+    let cost = d.stats.tool_estimated_cost.as_ref().unwrap();
+    assert_eq!(cost.label, "estimated by the tool");
+    // sess-cs ends at m-a 0.5 and m-b 0.0625, sess-cs2 at m-a 0.0625.
+    assert_eq!(cost.by_model["m-a"], 0.5625);
+    assert_eq!(cost.by_model["m-b"], 0.0625);
+    assert_eq!(cost.usd, 0.625);
+    // The per-model state of the last line per session is kept for the comparison.
+    let states: std::collections::BTreeMap<_, _> = d
+        .tool_states
+        .iter()
+        .map(|s| (s.session.as_str(), s))
+        .collect();
+    assert_eq!(states.len(), 2);
+    assert!(states["sess-cs2"].unknown_model_cost && !states["sess-cs"].unknown_model_cost);
+    let m = &states["sess-cs2"].models["m-a"];
+    assert_eq!(
+        (m.cost_usd, m.input, m.output, m.cache_read),
+        (0.0625, 1, 1, 0)
+    );
+    // The window the tool counted: from the process start to the last line before the latest
+    // entry (10:00:00 to 10:00:04 and 10:00:05 on 2026-03-01).
+    let start = 1_772_359_200_000;
+    assert_eq!(
+        (states["sess-cs"].start_ms, states["sess-cs"].end_ms),
+        (Some(start), Some(start + 4_000))
+    );
+    assert_eq!(states["sess-cs2"].end_ms, Some(start + 5_000));
+    // cost-state lines are no requests and no unknown entry type.
+    assert_eq!(d.requests.len(), 4);
+    assert!(d.stats.unknown_types.is_empty());
+}
+
+#[test]
+fn speed_geo_and_web_searches_are_counted_per_merged_request() {
+    let d = load("cost-state");
+    // The streaming copy of msg_1 is merged: one fast request, one standard, one standard in
+    // the second session; msg_3 has no such fields and is not counted.
+    assert_eq!(d.stats.request_speeds["fast"], 1);
+    assert_eq!(d.stats.request_speeds["standard"], 2);
+    assert_eq!(d.stats.request_inference_geos["us"], 1);
+    assert_eq!(d.stats.request_inference_geos["global"], 2);
+    assert_eq!(d.stats.web_search_requests, 2);
+    assert!(d.stats.unknown_usage_fields.is_empty());
+    let r = d.requests.iter().find(|r| r.message_id == "msg_1").unwrap();
+    assert_eq!(
+        (r.speed.as_deref(), r.inference_geo.as_deref(), r.web_search),
+        (Some("fast"), Some("us"), 2)
+    );
+}

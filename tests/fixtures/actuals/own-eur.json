@@ -1,0 +1,16 @@
+{
+  "format": "agentmeter-actuals",
+  "version": 1,
+  "source": "synthetic test figures in euro (not a real bill)",
+  "currency": "EUR",
+  "entries": [
+    {
+      "kind": "paid",
+      "month": "2026-11",
+      "provider": "provider-e",
+      "total": 0.5,
+      "usage": 0.5,
+      "models": ["m-main", "m-sub"]
+    }
+  ]
+}

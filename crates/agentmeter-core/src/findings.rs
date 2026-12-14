@@ -15,10 +15,11 @@ use crate::model::ReadStats;
 use crate::model::{
     Compaction, ContextProbe, Dataset, PROBE_EMPTY_PLACE, Probe, Request, SessionStart,
 };
-use crate::time::{HOUR_MS, MINUTE_MS};
+use crate::prices::PriceBook;
+use crate::time::{HOUR_MS, MINUTE_MS, format_day};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) const BASELINE_VERSION: u32 = 1;
 pub(crate) const REBUILD_VERSION: u32 = 1;
@@ -35,19 +36,13 @@ const BASELINE_MIN_SAMPLE: usize = 5;
 
 /// Smallest cache write after a pause that counts as a rebuild.
 /// Source: `plan/referenz/00-konzept.md` section 6 (`cache-rebuild`, 100k).
-const REBUILD_MIN_WRITE_TOKENS: u64 = 100_000;
+pub(crate) const REBUILD_MIN_WRITE_TOKENS: u64 = 100_000;
 /// Shortest cache lifetime; a gap below it cannot have expired any cache.
 /// Source: Anthropic prompt caching, default lifetime 5 minutes (`plan/referenz/04`).
 const CACHE_TTL_SHORT_MS: i64 = 5 * MINUTE_MS;
 /// Longest cache lifetime; a gap above it has expired every cache.
 /// Source: same, extended lifetime 1 hour.
 const CACHE_TTL_LONG_MS: i64 = HOUR_MS;
-/// Prices relative to uncached input: cache read, write with 5 min and with 1 h lifetime.
-/// Source: Anthropic prompt caching pricing (read 0.1×, write 1.25× / 2×), the same for every
-/// current model. Used only for the conditional 1 h estimate of `cache-rebuild`.
-const PRICE_CACHE_READ: f64 = 0.1;
-const PRICE_WRITE_5M: f64 = 1.25;
-const PRICE_WRITE_1H: f64 = 2.0;
 /// Unexpected rebuilds from which the rule is a notice instead of info. Uncalibrated assumption.
 const REBUILD_NOTICE_COUNT: u64 = 10;
 
@@ -241,6 +236,17 @@ fn request_evidence(dataset: &Dataset, requests: &[&Request]) -> Vec<Evidence> {
 /// data still tells where a session started and what happened before a pause. `probe` is what
 /// the agent reported for its configuration, when it was asked (`--probe`).
 pub fn evaluate(dataset: &Dataset, since_ms: Option<i64>, probe: Option<&Probe>) -> Evaluation {
+    evaluate_with(dataset, since_ms, probe, &PriceBook::builtin_ratios())
+}
+
+/// As [`evaluate`], with the cache prices of `prices` for the ratio-based estimate of
+/// `cache-rebuild`. A model the book has no cache prices for gets no estimate.
+pub fn evaluate_with(
+    dataset: &Dataset,
+    since_ms: Option<i64>,
+    probe: Option<&Probe>,
+    prices: &PriceBook,
+) -> Evaluation {
     let in_window = |time_ms: i64| since_ms.is_none_or(|since| time_ms >= since);
     let window: Vec<&Request> = dataset
         .requests
@@ -259,7 +265,7 @@ pub fn evaluate(dataset: &Dataset, since_ms: Option<i64>, probe: Option<&Probe>)
         (
             "cache-rebuild",
             REBUILD_VERSION,
-            cache_rebuild(dataset, &sorted, in_window),
+            cache_rebuild(dataset, &sorted, in_window, prices),
         ),
         (
             "compact-thrash",
@@ -562,6 +568,17 @@ fn baseline_with_probe(
     (conclusion(kind, text), parts)
 }
 
+/// `reason n, reason n`, the most frequent first.
+fn reason_list(reasons: &BTreeMap<String, u64>) -> String {
+    let mut sorted: Vec<(&String, &u64)> = reasons.iter().collect();
+    sorted.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), (*name).clone()));
+    sorted
+        .iter()
+        .map(|(name, n)| format!("{name} {}", count(**n)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A large cache write after a pause is an observation. The lifetime of the cache that was
 /// written *now* says nothing about the one that was lost, so the cause comes only from earlier
 /// writes in the same file and from the length of the pause.
@@ -569,6 +586,7 @@ fn cache_rebuild(
     dataset: &Dataset,
     sorted: &[&Request],
     in_window: impl Fn(i64) -> bool,
+    prices: &PriceBook,
 ) -> Outcome {
     if !dataset.stats.cache_write_measured {
         return Outcome::NotMeasurable("no cache write data in this source".to_owned());
@@ -606,6 +624,17 @@ fn cache_rebuild(
         /// lifetime.
         avoidable_5m: u64,
         avoidable_1h: u64,
+        /// The same writes at the cache write prices of their model, and as cache reads of it
+        /// (input-token equivalents), and the extra a 1 h write would cost on the 5 min part.
+        avoidable_write_cost: f64,
+        avoidable_read_cost: f64,
+        avoidable_upgrade_cost: f64,
+        /// Models without cache prices in the book: no estimate is made.
+        price_missing: BTreeSet<String>,
+        /// Reasons the log names for the missed cache of a rebuild, over all rebuilds, and over
+        /// those whose cause the rules above leave unknown.
+        logged: BTreeMap<String, u64>,
+        logged_unknown: BTreeMap<String, u64>,
     }
     let mut t = Tally::default();
     let mut events: Vec<&Request> = Vec::new();
@@ -626,6 +655,13 @@ fn cache_rebuild(
             }
             t.rebuilds += 1;
             t.rewritten += cur.cache_write();
+            let logged = dataset
+                .cache_misses
+                .get(&cur.message_id)
+                .map(|m| m.reason.clone());
+            if let Some(reason) = &logged {
+                *t.logged.entry(reason.clone()).or_default() += 1;
+            }
             let expected = prev.model != cur.model
                 || compacted.get(cur.session.as_str()).is_some_and(|times| {
                     times.iter().any(|c| *c > prev.time_ms && *c <= cur.time_ms)
@@ -649,10 +685,26 @@ fn cache_rebuild(
                 } else {
                     t.avoidable_5m += cur.cache_write_5m;
                     t.avoidable_1h += cur.cache_write_1h;
+                    match prices.ratios(&cur.model, &format_day(cur.time_ms)) {
+                        Some(x) => {
+                            t.avoidable_write_cost += cur.cache_write_5m as f64 * x.write_5m
+                                + cur.cache_write_1h as f64 * x.write_1h;
+                            t.avoidable_read_cost +=
+                                (cur.cache_write_5m + cur.cache_write_1h) as f64 * x.read;
+                            t.avoidable_upgrade_cost +=
+                                cur.cache_write_5m as f64 * (x.write_1h - x.write_5m);
+                        }
+                        None => {
+                            t.price_missing.insert(cur.model.clone());
+                        }
+                    }
                 }
             } else {
                 t.unknown += 1;
                 t.unknown_tokens += cur.cache_write();
+                if let Some(reason) = logged {
+                    *t.logged_unknown.entry(reason).or_default() += 1;
+                }
             }
         }
     }
@@ -725,23 +777,34 @@ fn cache_rebuild(
     let (main_5m_written, main_1h_written) = written(false);
     let (sub_5m_written, sub_1h_written) = written(true);
     let main_share_1h = percent(main_1h_written, main_5m_written + main_1h_written);
-    let input_cost: f64 = period
-        .iter()
-        .map(|r| {
-            r.fresh as f64
-                + r.cache_read as f64 * PRICE_CACHE_READ
-                + r.cache_write_5m as f64 * PRICE_WRITE_5M
-                + r.cache_write_1h as f64 * PRICE_WRITE_1H
-        })
-        .sum();
+    // Every price comes from the price book; a model it has no cache prices for is named and
+    // left out of the estimate, never priced at a guess.
+    let mut price_missing = t.price_missing.clone();
+    let (mut input_cost, mut main_upgrade_cost) = (0.0, 0.0);
+    for r in &period {
+        match prices.ratios(&r.model, &format_day(r.time_ms)) {
+            Some(x) => {
+                input_cost += r.fresh as f64
+                    + r.cache_read as f64 * x.read
+                    + r.cache_write_5m as f64 * x.write_5m
+                    + r.cache_write_1h as f64 * x.write_1h;
+                if !r.sub {
+                    main_upgrade_cost += r.cache_write_5m as f64 * (x.write_1h - x.write_5m);
+                }
+            }
+            None => {
+                price_missing.insert(r.model.clone());
+            }
+        }
+    }
     // Only where the log splits writes by lifetime can the two lifetimes be compared.
-    let estimate = (dataset.stats.requests_with_ttl_split > 0 && main_5m > 0).then(|| {
-        let saved = t.avoidable_5m as f64 * (PRICE_WRITE_5M - PRICE_CACHE_READ)
-            + t.avoidable_1h as f64 * (PRICE_WRITE_1H - PRICE_CACHE_READ);
-        let extra = main_5m_written.saturating_sub(t.avoidable_5m) as f64
-            * (PRICE_WRITE_1H - PRICE_WRITE_5M);
-        (saved, extra)
-    });
+    let estimate =
+        (dataset.stats.requests_with_ttl_split > 0 && main_5m > 0 && price_missing.is_empty())
+            .then(|| {
+                let saved = t.avoidable_write_cost - t.avoidable_read_cost;
+                let extra = main_upgrade_cost - t.avoidable_upgrade_cost;
+                (saved, extra)
+            });
     let mut kind = "fine";
     let mut sentences: Vec<String> = Vec::new();
     match estimate {
@@ -762,6 +825,17 @@ fn cache_rebuild(
             tokens(saved as u64),
             count(main_5m)
         )),
+        None if main_5m > 0 && dataset.stats.requests_with_ttl_split > 0 => {
+            kind = "look";
+            let names: Vec<&str> = price_missing.iter().map(String::as_str).take(3).collect();
+            sentences.push(format!(
+                "{} rebuilds ({}) followed pauses a 5 min cache does not survive; the 1 h estimate is left out because the price list has no cache prices for {}{}",
+                count(main_5m),
+                tokens(t.likely_expired_5m_tokens - t.likely_expired_5m_sub_tokens),
+                names.join(", "),
+                if price_missing.len() > names.len() { " and others" } else { "" }
+            ));
+        }
         None if main_5m > 0 => {
             kind = "look";
             sentences.push(format!(
@@ -798,6 +872,16 @@ fn cache_rebuild(
             tokens(t.unknown_tokens)
         ));
     }
+    // Some of the unknown ones carry the reason the log itself gives for the missed cache.
+    let named: u64 = t.logged_unknown.values().sum();
+    if named > 0 {
+        sentences.push(format!(
+            "for {} of the {} unknown-cause rebuilds the log names a reason ({}), the log's own labels, not interpreted",
+            count(named),
+            count(t.unknown),
+            reason_list(&t.logged_unknown)
+        ));
+    }
     if t.expired > 0 {
         sentences.push(format!(
             "{} of {} unexpected rebuilds ({}) follow pauses over 1 h, which no cache lifetime covers{}",
@@ -831,6 +915,8 @@ fn cache_rebuild(
         ("written_5m_tokens", json!(main_5m_written + sub_5m_written)),
         ("written_1h_tokens", json!(main_1h_written + sub_1h_written)),
         ("main_written_1h_pct", json!(round1(main_share_1h))),
+        ("logged_reasons", json!(t.logged)),
+        ("logged_reasons_unknown_cause", json!(t.logged_unknown)),
     ]);
     if let Some((saved, extra)) = estimate {
         values.insert(
@@ -1303,6 +1389,10 @@ mod tests {
             cache_write_1h: write_1h,
             output: 1,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
     }
 
@@ -1430,6 +1520,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_the_log_names_is_listed_without_changing_the_cause() {
+        use crate::model::CacheMiss;
+        let mut d = dataset(
+            vec![req("a", 0, 0, 10, 0, 0), req("a", 0, 10, 0, 150_000, 0)],
+            vec![],
+        );
+        d.requests[1].message_id = "m2".into();
+        d.cache_misses.insert(
+            "m2".into(),
+            CacheMiss {
+                reason: "tools_changed".into(),
+                missed_tokens: Some(1),
+            },
+        );
+        let e = evaluate(&d, None, None);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert_eq!(f.values["cause_unknown"], 1, "the classification stays");
+        assert_eq!(f.values["logged_reasons"]["tools_changed"], 1);
+        assert_eq!(f.values["logged_reasons_unknown_cause"]["tools_changed"], 1);
+        assert!(
+            f.conclusion
+                .text
+                .contains("names a reason (tools_changed 1)")
+        );
+    }
+
+    #[test]
     fn a_1h_lifetime_is_a_lever_only_when_the_estimate_says_so() {
         // One 5 min write of 10k, then a 200k rebuild after 10 min: with 1 h it would have been
         // a read. Saved 200k × 1.15, extra 10k × 0.75: a lever.
@@ -1450,6 +1567,56 @@ mod tests {
         d.stats.requests_with_ttl_split = 11;
         let f = evaluate(&d, None, None);
         assert_eq!(find(&f, "cache-rebuild").unwrap().conclusion.kind, "fine");
+    }
+
+    fn two_writes_of(model: &str) -> Dataset {
+        let mut a = req("a", 0, 0, 0, 10_000, 0);
+        let mut b = req("a", 0, 10, 0, 200_000, 0);
+        a.model = model.into();
+        b.model = model.into();
+        let mut d = dataset(vec![a, b], vec![]);
+        d.stats.requests_with_ttl_split = 2;
+        d
+    }
+
+    #[test]
+    fn the_estimate_uses_the_cache_ratio_of_the_model_family() {
+        // Sonnet 5.5 reads at 0.05x: saved 200k x (1.25 - 0.05) = 240k, by hand.
+        let e = evaluate(&two_writes_of("claude-sonnet-5-5"), None, None);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert_eq!(f.values["ttl_1h_saved_equivalent"], 240_000);
+        // Fable reads at 0.025x: 200k x (1.25 - 0.025).
+        let e = evaluate(&two_writes_of("claude-fable-5-2"), None, None);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert_eq!(f.values["ttl_1h_saved_equivalent"], 245_000);
+    }
+
+    #[test]
+    fn a_price_list_without_cache_prices_gives_no_estimate_instead_of_a_guess() {
+        use crate::prices::{Entry, Rates};
+        let mut book = PriceBook::builtin_ratios();
+        book.entries = vec![Entry {
+            model: "other".into(),
+            rates: Rates {
+                input: Some(1.0),
+                cache_read: Some(0.2),
+                cache_write_5m: Some(1.5),
+                cache_write_1h: Some(3.0),
+                ..Rates::default()
+            },
+            ..book.entries[0].clone()
+        }];
+        let d = two_writes_of("m");
+        let e = evaluate_with(&d, None, None, &book);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert!(!f.values.contains_key("ttl_1h_saved_equivalent"));
+        assert_eq!(f.conclusion.kind, "look");
+        assert!(f.conclusion.text.contains("no cache prices for m"));
+        // The same data with a list that has the model: the list's own ratios count.
+        book.entries[0].model = "m".into();
+        let e = evaluate_with(&d, None, None, &book);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert_eq!(f.values["ttl_1h_saved_equivalent"], 260_000);
     }
 
     #[test]

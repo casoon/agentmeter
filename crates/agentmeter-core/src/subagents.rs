@@ -1,8 +1,9 @@
 //! `--subagents`: which consumption belongs to main sessions and which to delegated agents, which
 //! streams were active at the same time, and which files several of them touched.
 //!
-//! Only parents the logs name are used (Claude Code: the session folder of a sub-agent's log;
-//! Codex: the spawn record, the fork id, or the parent history copied into the rollout). A
+//! Only parents the logs name are used (Claude Code: the session folder of a sub-agent's log, or
+//! the parent agent its meta file names; Codex: the spawn record, the fork id, or the parent
+//! history copied into the rollout). A
 //! project name or closeness in time never makes a delegation: an agent without a named parent
 //! stays unassigned. Requests are partitioned, never added twice: direct requests of sessions,
 //! requests of assigned agents (nested ones included once, under their root session) and
@@ -18,8 +19,10 @@
 //! background agents when the notice of their end was read with the tool calls; elsewhere it
 //! stays unknown.
 
+use crate::daily::Tokens;
 use crate::model::{AgentLink, Dataset, Request};
-use crate::time::format_iso;
+use crate::prices::{Found, PriceBook, price, tier_of_prompt};
+use crate::time::{format_day, format_iso};
 use crate::toolcalls::{ToolData, ToolEvent, ToolKind};
 use crate::transitions::PAUSE_MS;
 use serde::Serialize;
@@ -35,6 +38,11 @@ type PairOverlap = (i64, Vec<(i64, i64)>);
 /// Overlaps listed in the report; the counts cover all of them.
 const MAX_OVERLAPS: usize = 20;
 const MAX_EXAMPLES: usize = 3;
+/// Agents of a type without a model named that must run on a pricier model than most agents of
+/// the type before a hint is made. Uncalibrated.
+const HINT_MIN_AGENTS: u64 = 3;
+/// Share of those agents that must run on the pricier model. Uncalibrated.
+const HINT_MIN_SHARE: f64 = 0.10;
 
 const METHOD: &str = "requests split into the direct ones of a session and those of agents that \
                       the log names a parent for; overlap from the runs of requests (less than \
@@ -82,6 +90,14 @@ pub struct Child {
     /// Steps from the root session along named parents (1 is a direct child); `null` when the
     /// chain does not reach a session.
     pub depth: Option<u64>,
+    /// The kind of agent as the log names it (Claude Code: `agentType` of the agent's meta file,
+    /// e.g. `Explore`); `null` when the log has none.
+    pub agent_type: Option<String>,
+    /// The chain depth the log itself records for the agent (`spawnDepth`); `null` when absent.
+    pub spawn_depth: Option<u64>,
+    /// The model named when the agent was started (`model` of the agent's meta file, as written:
+    /// an alias, a full id or `inherit`); `null` when the file names none. Not the model that ran.
+    pub requested_model: Option<String>,
     pub project: String,
     pub file: String,
     pub first: String,
@@ -91,6 +107,22 @@ pub struct Child {
     /// Their durations added up, milliseconds: wall time, waiting included; `null` without one.
     pub logged_run_ms: Option<u64>,
     pub usage: Usage,
+    /// The models the agent's requests ran on, with the part of them a price book prices.
+    #[serde(skip)]
+    ran: Vec<Ran>,
+}
+
+/// Requests of one agent on one model.
+#[derive(Debug, Clone)]
+struct Ran {
+    model: String,
+    requests: u64,
+    input: u64,
+    output: u64,
+    /// Priced part, EUR; `None` when no request of it could be priced.
+    eur: Option<f64>,
+    /// Some request has no price or lacks a rate: `eur` is at least this much.
+    lower_bound: bool,
 }
 
 /// Context the first request of each delegated agent sent; only for suitable data.
@@ -195,6 +227,59 @@ pub struct Totals {
     pub unassigned: Usage,
 }
 
+/// Agents of one type as the log names it. Types the log does not name are listed as `unknown`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TypeRow {
+    pub agent_type: String,
+    pub agents: u64,
+    /// Agents of this type with a logged run time.
+    pub agents_with_logged_run: u64,
+    /// Their logged run times added up; `null` when none has one.
+    pub logged_run_ms: Option<u64>,
+    pub usage: Usage,
+    /// Requested model against the model that ran, largest input first.
+    pub by_model: Vec<ModelSplit>,
+}
+
+/// Agents of one type that asked for the same model (or none) and ran on the same model. An
+/// agent that ran on several models is counted in each of them.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelSplit {
+    /// The model named when the agent was started, as the meta file writes it; `null` when it
+    /// names none (unknown, never guessed).
+    pub requested: Option<String>,
+    /// `alias` (`sonnet`, `opus`), `full_id` (`claude-...`), `inherit`, `other` or `unknown`.
+    pub requested_kind: &'static str,
+    /// The model of the requests as the log names it; `unknown` for a request without one.
+    pub ran: String,
+    pub agents: u64,
+    pub requests: u64,
+    pub input: u64,
+    pub output: u64,
+    /// With `--prices`: the priced part of these requests in EUR; `null` without a price book or
+    /// when nothing could be priced. Never 0 for "no price".
+    pub eur: Option<f64>,
+    /// With `--prices`: some request has no price or lacks a rate, so `eur` is at least this much.
+    pub lower_bound: Option<bool>,
+}
+
+/// Agents of a type that named no model (or `inherit`) and ran on a pricier model than most
+/// agents of the type. A pattern to look at, not a verdict: the model may be what you want.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelHint {
+    pub agent_type: String,
+    pub agents: u64,
+    /// Agents of the type whose meta file names no model or `inherit`.
+    pub agents_without_model: u64,
+    /// Of those, agents that mostly ran on a model pricier than `majority_model`.
+    pub pricier_agents: u64,
+    /// The model most requests of more than half of the type's agents ran on.
+    pub majority_model: String,
+    pub majority_agents: u64,
+    /// The pricier models of those agents, agents per model.
+    pub pricier_models: BTreeMap<String, u64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SubagentReport {
     pub method: &'static str,
@@ -206,6 +291,11 @@ pub struct SubagentReport {
     pub roots: Vec<Root>,
     /// Agents without a usable parent chain; same fields as `children`.
     pub unassigned: Vec<Child>,
+    /// Agents by the type the log names, largest input first; `null` when no agent log names one.
+    pub by_type: Option<Vec<TypeRow>>,
+    /// Where a type's agents without a model named run on a pricier model than most of its
+    /// agents; empty without `--prices`, which is needed to say what is pricier.
+    pub model_hints: Vec<ModelHint>,
     pub overlaps: Vec<Overlap>,
     pub counterexamples: Vec<String>,
     pub notes: Vec<String>,
@@ -324,12 +414,272 @@ fn examples<'a>(
         .collect()
 }
 
+/// How the meta file wrote the requested model, without judging it.
+fn requested_kind(requested: Option<&str>) -> &'static str {
+    match requested {
+        None => "unknown",
+        Some("inherit") => "inherit",
+        Some(m) if m.starts_with("claude-") => "full_id",
+        Some(m)
+            if m.split('[')
+                .next()
+                .is_some_and(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphabetic())) =>
+        {
+            "alias"
+        }
+        Some(_) => "other",
+    }
+}
+
+/// The price of one request in EUR as far as the book prices it, and whether all of it is priced.
+fn price_request(book: &PriceBook, r: &Request) -> (Option<f64>, bool) {
+    let Found::Entry(entry, _) = book.find(&r.model, &format_day(r.time_ms)) else {
+        return (None, false);
+    };
+    let Some(factor) = book.eur_factor() else {
+        return (None, false);
+    };
+    let tokens = Tokens {
+        requests: 1,
+        fresh: r.fresh,
+        cache_read: r.cache_read,
+        cache_write_5m: r.cache_write_5m,
+        cache_write_1h: r.cache_write_1h,
+        output: r.output,
+    };
+    let p = price(
+        entry,
+        &tokens,
+        tier_of_prompt(entry, r.context()),
+        r.speed.as_deref(),
+        r.inference_geo.as_deref(),
+    );
+    let complete = p.priced_any && p.missing.is_empty() && p.unmatched.is_empty();
+    (p.priced_any.then_some(p.native * factor), complete)
+}
+
+/// The requests of one stream split by the model they ran on.
+fn ran_models(requests: &[&Request], book: Option<&PriceBook>) -> Vec<Ran> {
+    let mut by_model: BTreeMap<&str, Ran> = BTreeMap::new();
+    for r in requests {
+        let model = if r.model.is_empty() {
+            "unknown"
+        } else {
+            r.model.as_str()
+        };
+        let ran = by_model.entry(model).or_insert_with(|| Ran {
+            model: model.to_owned(),
+            requests: 0,
+            input: 0,
+            output: 0,
+            eur: None,
+            lower_bound: false,
+        });
+        ran.requests += 1;
+        ran.input += r.context();
+        ran.output += r.output;
+        if let Some(book) = book {
+            let (eur, complete) = price_request(book, r);
+            if let Some(eur) = eur {
+                *ran.eur.get_or_insert(0.0) += eur;
+            }
+            ran.lower_bound |= !complete;
+        }
+    }
+    by_model.into_values().collect()
+}
+
+/// The model most requests of the agent ran on; ties go to the name that sorts first.
+fn dominant(c: &Child) -> Option<&str> {
+    c.ran
+        .iter()
+        .max_by_key(|r| (r.requests, std::cmp::Reverse(r.model.as_str())))
+        .map(|r| r.model.as_str())
+}
+
+/// Whether `a` costs more than `b` on `day`: both have base input and output rates in the book,
+/// neither is lower and one is higher. Tiers and modifiers are not compared.
+fn pricier(book: &PriceBook, a: &str, b: &str, day: &str) -> bool {
+    let rates = |m: &str| match book.find(m, day) {
+        Found::Entry(e, _) => e.rates.input.zip(e.rates.output),
+        _ => None,
+    };
+    match (rates(a), rates(b)) {
+        (Some((ai, ao)), Some((bi, bo))) => ai >= bi && ao >= bo && (ai > bi || ao > bo),
+        _ => false,
+    }
+}
+
+/// Hints for types whose agents without a model named run on a pricier model than most of the
+/// type's agents; and whether such agents ran on another model but nothing can be said about
+/// price because there is no book.
+fn model_hints(
+    types: &BTreeMap<String, Vec<&Child>>,
+    book: Option<&PriceBook>,
+    day: &str,
+) -> (Vec<ModelHint>, bool) {
+    let mut hints = Vec::new();
+    let mut unjudged = false;
+    for (name, agents) in types {
+        let mut per_model: BTreeMap<&str, u64> = BTreeMap::new();
+        for c in agents {
+            if let Some(m) = dominant(c) {
+                *per_model.entry(m).or_default() += 1;
+            }
+        }
+        let total: u64 = per_model.values().sum();
+        let Some((majority, majority_agents)) = per_model
+            .iter()
+            .map(|(m, n)| (*m, *n))
+            .find(|(_, n)| n * 2 > total)
+        else {
+            continue;
+        };
+        let without: Vec<&&Child> = agents
+            .iter()
+            .filter(|c| matches!(c.requested_model.as_deref(), None | Some("inherit")))
+            .collect();
+        let elsewhere: Vec<&str> = without
+            .iter()
+            .filter_map(|c| dominant(c))
+            .filter(|m| *m != majority)
+            .collect();
+        let Some(book) = book else {
+            unjudged |= !elsewhere.is_empty();
+            continue;
+        };
+        let mut pricier_models: BTreeMap<String, u64> = BTreeMap::new();
+        for m in elsewhere
+            .into_iter()
+            .filter(|m| pricier(book, m, majority, day))
+        {
+            *pricier_models.entry(m.to_owned()).or_default() += 1;
+        }
+        let pricier_agents: u64 = pricier_models.values().sum();
+        let without_n = without.len() as u64;
+        if without_n >= HINT_MIN_AGENTS
+            && pricier_agents as f64 / without_n as f64 >= HINT_MIN_SHARE
+        {
+            hints.push(ModelHint {
+                agent_type: name.clone(),
+                agents: agents.len() as u64,
+                agents_without_model: without_n,
+                pricier_agents,
+                majority_model: majority.to_owned(),
+                majority_agents,
+                pricier_models,
+            });
+        }
+    }
+    hints.sort_by(|a, b| {
+        (std::cmp::Reverse(a.pricier_agents), &a.agent_type)
+            .cmp(&(std::cmp::Reverse(b.pricier_agents), &b.agent_type))
+    });
+    (hints, unjudged)
+}
+
+/// Agents grouped by the type their log names; `None` when none of them names one. With the
+/// model hints, and whether a hint could not be judged for lack of prices.
+fn by_type<'a>(
+    children: impl Iterator<Item = &'a Child>,
+    book: Option<&PriceBook>,
+    day: &str,
+) -> (Option<Vec<TypeRow>>, Vec<ModelHint>, bool) {
+    let mut rows: BTreeMap<&str, TypeRow> = BTreeMap::new();
+    let mut agents_of: BTreeMap<String, Vec<&Child>> = BTreeMap::new();
+    let mut splits: BTreeMap<&str, BTreeMap<(Option<&str>, &str), ModelSplit>> = BTreeMap::new();
+    let mut named = false;
+    for c in children {
+        named |= c.agent_type.is_some();
+        let name = c.agent_type.as_deref().unwrap_or("unknown");
+        let row = rows.entry(name).or_insert_with(|| TypeRow {
+            agent_type: name.to_owned(),
+            agents: 0,
+            agents_with_logged_run: 0,
+            logged_run_ms: None,
+            usage: Usage::default(),
+            by_model: Vec::new(),
+        });
+        agents_of.entry(name.to_owned()).or_default().push(c);
+        for ran in &c.ran {
+            let split = splits
+                .entry(name)
+                .or_default()
+                .entry((c.requested_model.as_deref(), ran.model.as_str()))
+                .or_insert_with(|| ModelSplit {
+                    requested: c.requested_model.clone(),
+                    requested_kind: requested_kind(c.requested_model.as_deref()),
+                    ran: ran.model.clone(),
+                    agents: 0,
+                    requests: 0,
+                    input: 0,
+                    output: 0,
+                    eur: None,
+                    lower_bound: book.map(|_| false),
+                });
+            split.agents += 1;
+            split.requests += ran.requests;
+            split.input += ran.input;
+            split.output += ran.output;
+            if let Some(eur) = ran.eur {
+                *split.eur.get_or_insert(0.0) += eur;
+            }
+            if book.is_some() {
+                split.lower_bound = Some(split.lower_bound == Some(true) || ran.lower_bound);
+            }
+        }
+        row.agents += 1;
+        row.agents_with_logged_run += u64::from(c.logged_runs > 0);
+        if let Some(ms) = c.logged_run_ms {
+            *row.logged_run_ms.get_or_insert(0) += ms;
+        }
+        let u = &c.usage;
+        row.usage.requests += u.requests;
+        row.usage.input += u.input;
+        row.usage.fresh += u.fresh;
+        row.usage.cache_read += u.cache_read;
+        row.usage.cache_write += u.cache_write;
+        row.usage.output += u.output;
+        for (model, n) in &u.models {
+            *row.usage.models.entry(model.clone()).or_default() += n;
+        }
+    }
+    if !named {
+        return (None, Vec::new(), false);
+    }
+    for (name, by_key) in splits {
+        let mut list: Vec<ModelSplit> = by_key.into_values().collect();
+        for split in &mut list {
+            split.eur = split.eur.map(|e| (e * 10_000.0).round() / 10_000.0);
+        }
+        list.sort_by(|a, b| {
+            (std::cmp::Reverse(a.input), &a.requested, &a.ran).cmp(&(
+                std::cmp::Reverse(b.input),
+                &b.requested,
+                &b.ran,
+            ))
+        });
+        if let Some(row) = rows.get_mut(name) {
+            row.by_model = list;
+        }
+    }
+    let (hints, unjudged) = model_hints(&agents_of, book, day);
+    let mut rows: Vec<TypeRow> = rows.into_values().collect();
+    rows.sort_by(|a, b| {
+        (std::cmp::Reverse(a.usage.input), &a.agent_type)
+            .cmp(&(std::cmp::Reverse(b.usage.input), &b.agent_type))
+    });
+    (Some(rows), hints, unjudged)
+}
+
 /// Builds the report for the requests at or after `since_ms`. `tools` is present with
-/// `--tool-calls`.
+/// `--tool-calls`; `book` with a price snapshot (`--prices`), which prices the model split and is
+/// what "pricier" is judged by.
 pub fn analyse(
     dataset: &Dataset,
     tools: Option<&ToolData>,
     since_ms: Option<i64>,
+    book: Option<&PriceBook>,
 ) -> SubagentReport {
     let file = |source: usize| dataset.files.get(source).cloned().unwrap_or_default();
     let by_source: HashMap<usize, &AgentLink> =
@@ -427,6 +777,10 @@ pub fn analyse(
             parent: s.link.and_then(|l| l.parent.clone()),
             parent_basis: s.link.and_then(|l| l.basis),
             depth: s.root.as_ref().map(|_| s.ancestry.len() as u64),
+            agent_type: s.link.and_then(|l| l.agent_type.clone()),
+            spawn_depth: s.link.and_then(|l| l.spawn_depth),
+            requested_model: s.link.and_then(|l| l.requested_model.clone()),
+            ran: ran_models(&s.requests, book),
             project: s.project.clone(),
             file: s.file.clone(),
             first: format_iso(s.requests[0].time_ms),
@@ -727,6 +1081,20 @@ pub fn analyse(
         .count() as u64;
     counts.max_depth = roots.iter().map(|r| r.max_depth).max().unwrap_or(0);
 
+    let last_day = format_day(
+        streams
+            .iter()
+            .filter_map(|s| s.requests.last())
+            .map(|r| r.time_ms)
+            .max()
+            .unwrap_or(0),
+    );
+    let (by_type, model_hints, hints_unjudged) = by_type(
+        roots.iter().flat_map(|r| &r.children).chain(&unassigned),
+        book,
+        &last_day,
+    );
+
     let mut counterexamples = Vec::new();
     if counts.overlaps_time_only > 0 {
         counterexamples.push(format!(
@@ -750,7 +1118,7 @@ pub fn analyse(
     }
     let mut notes = vec![
         "Agents are linked only where the log names the parent (Claude Code: the session folder \
-         of the agent's log; Codex: spawn record, fork id or the copied parent history, the \
+         of the agent's log, or the parent agent its meta file names; Codex: spawn record, fork id or the copied parent history, the \
          weakest). Project name and time never link."
             .to_owned(),
         "A run is a stretch of requests less than an hour apart; its length is first to last \
@@ -796,6 +1164,36 @@ pub fn analyse(
              spawn record for them."
         ));
     }
+    if by_type.is_some() {
+        notes.push(
+            "The requested model is the `model` of the agent's meta file, whose format is not \
+             documented: a missing field stays unknown, it is not read as inherit. A full model id \
+             may be a deliberate choice or an inherited model written out, and the log does not \
+             tell which; an alias (`sonnet`, `opus`) points to a choice at the start. \
+             CLAUDE_CODE_SUBAGENT_MODEL and CLAUDE_CODE_SUBAGENT_MODEL_FORCE take effect before the \
+             agent's definition and are not in the log, so the requested model can differ from \
+             what the agent was set to."
+                .to_owned(),
+        );
+    }
+    if !model_hints.is_empty() {
+        notes.push(format!(
+            "Model hints: a type's agents with no model named (or inherit) count when at least \
+             {HINT_MIN_AGENTS} exist and {:.0} % or more mostly ran on a model pricier than the \
+             one more than half of the type's agents ran on (both are uncalibrated). Pricier means \
+             higher base input and output rates in the price snapshot, tiers and modifiers \
+             ignored. Opus for a review can be intended; this says what ran, not what is right.",
+            HINT_MIN_SHARE * 100.0
+        ));
+    }
+    if hints_unjudged {
+        notes.push(
+            "Some agents with no model named ran on another model than most agents of their \
+             type; without a price snapshot (--prices) it is not said which is pricier, so no \
+             model hint is made."
+                .to_owned(),
+        );
+    }
     match tools {
         None => notes.push(
             "Tool calls were not read: add --tool-calls for files several agents read or wrote."
@@ -834,6 +1232,8 @@ pub fn analyse(
         totals,
         roots,
         unassigned,
+        by_type,
+        model_hints,
         overlaps,
         counterexamples,
         notes,
@@ -862,6 +1262,10 @@ mod tests {
             cache_write_1h: 0,
             output: 7,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
     }
 
@@ -871,6 +1275,9 @@ mod tests {
             agent: agent.into(),
             parent: parent.map(str::to_owned),
             basis: parent.map(|_| "spawn_record"),
+            agent_type: None,
+            spawn_depth: None,
+            requested_model: None,
         }
     }
 
@@ -932,7 +1339,7 @@ mod tests {
     #[test]
     fn requests_are_partitioned_once_and_nested_agents_reach_their_root() {
         let d = dataset();
-        let r = analyse(&d, None, None);
+        let r = analyse(&d, None, None, None);
         let t = &r.totals;
         assert_eq!(t.requests, d.requests.len() as u64);
         assert_eq!(
@@ -967,6 +1374,38 @@ mod tests {
     }
 
     #[test]
+    fn agents_are_grouped_by_the_type_the_log_names() {
+        let mut d = dataset();
+        assert!(
+            analyse(&d, None, None, None).by_type.is_none(),
+            "no type named"
+        );
+        for (link, kind) in d.agent_links.iter_mut().zip(["Explore", "Explore", "plan"]) {
+            link.agent_type = Some(kind.to_owned());
+        }
+        let r = analyse(&d, None, None, None);
+        let rows = r.by_type.expect("types are named");
+        let row = |name: &str| rows.iter().find(|t| t.agent_type == name).unwrap();
+        // a1 (two requests) and a2 (one) are Explore, o1 is plan; the looping pair is unnamed.
+        assert_eq!(
+            (row("Explore").agents, row("Explore").usage.requests),
+            (2, 3)
+        );
+        assert_eq!((row("plan").agents, row("plan").usage.requests), (1, 1));
+        assert_eq!(
+            (row("unknown").agents, row("unknown").usage.requests),
+            (2, 2)
+        );
+        assert_eq!(rows.iter().map(|t| t.agents).sum::<u64>(), r.counts.agents);
+        let a1 = &r.roots[0]
+            .children
+            .iter()
+            .find(|c| c.agent.as_deref() == Some("a1"))
+            .unwrap();
+        assert_eq!(a1.agent_type.as_deref(), Some("Explore"));
+    }
+
+    #[test]
     fn logged_run_time_is_added_per_agent_and_unknown_elsewhere() {
         use crate::model::AgentRun;
         let run = |agent: &str, end_ms: i64, duration_ms: u64| AgentRun {
@@ -981,7 +1420,7 @@ mod tests {
             run("gone", 5 * MIN, 1_000),
         ];
         d.agent_runs_unlinked = 2;
-        let r = analyse(&d, None, None);
+        let r = analyse(&d, None, None, None);
         let root = r.roots.iter().find(|r| r.session == "s1").unwrap();
         let child = |agent: &str| {
             root.children
@@ -1015,7 +1454,7 @@ mod tests {
         );
 
         // A run that ended before the period is not counted.
-        let later = analyse(&d, None, Some(4 * MIN));
+        let later = analyse(&d, None, Some(4 * MIN), None);
         let a1 = later
             .roots
             .iter()
@@ -1029,7 +1468,7 @@ mod tests {
     fn a_parent_is_never_guessed_from_project_or_time() {
         let mut d = dataset();
         d.agent_links.retain(|l| l.agent != "a1");
-        let r = analyse(&d, None, None);
+        let r = analyse(&d, None, None, None);
         // a1 lost its link although it shares project and time with s1: it is unassigned, and
         // s1 no longer has an agent. a2 still names a1, a parent that is no session in the logs.
         assert_eq!(r.roots.len(), 1);
@@ -1042,7 +1481,7 @@ mod tests {
 
     #[test]
     fn overlaps_tell_delegation_from_time_only() {
-        let r = analyse(&dataset(), None, None);
+        let r = analyse(&dataset(), None, None, None);
         let find = |a: &str, b: &str| {
             r.overlaps
                 .iter()
@@ -1069,7 +1508,7 @@ mod tests {
     fn runs_cut_pauses_instead_of_counting_the_whole_span() {
         let mut d = dataset();
         d.requests.push(req(0, "s1", false, 5 * 60 * MIN, "m-big"));
-        let root = &analyse(&d, None, None).roots[0];
+        let root = &analyse(&d, None, None, None).roots[0];
         assert_eq!(root.runs, 2);
         assert!(root.paused_ms >= PAUSE_MS);
         assert_eq!(root.active_ms + root.paused_ms, root.span_ms);
@@ -1079,14 +1518,14 @@ mod tests {
     #[test]
     fn shared_files_need_tool_data_and_stay_unknown_without_it() {
         let d = dataset();
-        let r = analyse(&d, None, None);
+        let r = analyse(&d, None, None, None);
         assert!(!r.file_data);
         assert!(r.overlaps.iter().all(|o| o.shared_writes.is_none()));
         assert!(r.roots[0].shared_writes.is_none());
         assert!(r.notes.iter().any(|n| n.contains("--tool-calls")));
         // A source whose log has no targets is a limit as well.
         let no_targets = ToolData::default();
-        let r = analyse(&d, Some(&no_targets), None);
+        let r = analyse(&d, Some(&no_targets), None, None);
         assert!(r.notes.iter().any(|n| n.contains("no file targets")));
     }
 
@@ -1110,7 +1549,7 @@ mod tests {
             has_targets: true,
             ..ToolData::default()
         };
-        let r = analyse(&d, Some(&tools), None);
+        let r = analyse(&d, Some(&tools), None, None);
         assert!(r.file_data);
         let root = &r.roots[0];
         assert_eq!(root.shared_writes, Some(1));
@@ -1136,12 +1575,175 @@ mod tests {
     fn start_context_needs_two_agents_and_recorded_cache_writes() {
         let mut d = dataset();
         d.agent_links[2] = link(3, "o1", Some("s1"));
-        let none = analyse(&d, None, None);
+        let none = analyse(&d, None, None, None);
         assert!(none.roots[0].start_context.is_none());
         d.stats.cache_write_measured = true;
-        let some = analyse(&d, None, None);
+        let some = analyse(&d, None, None, None);
         let sc = some.roots[0].start_context.as_ref().unwrap();
         assert_eq!(sc.agents, 3);
         assert_eq!(sc.cache_write, 15);
+    }
+
+    /// Agents of type `worker` in session `s`: each gets `requests` requests on `ran`, asked for
+    /// `requested`.
+    fn worker_dataset(agents: &[(Option<&str>, &str, usize)]) -> Dataset {
+        let mut d = Dataset::default();
+        for (i, (requested, ran, n)) in agents.iter().enumerate() {
+            let source = i + 1;
+            for k in 0..*n {
+                d.requests
+                    .push(req(source, "s", true, (k as i64) * MIN, ran));
+            }
+            let mut l = link(source, &format!("a{i}"), Some("s"));
+            l.agent_type = Some("worker".into());
+            l.requested_model = requested.map(str::to_owned);
+            d.agent_links.push(l);
+            d.files.push(format!("f{source}.jsonl"));
+        }
+        d.files.insert(0, "f0.jsonl".into());
+        d
+    }
+
+    fn book() -> PriceBook {
+        use crate::prices::{Entry, Rates};
+        let entry = |model: &str, input: f64, output: f64| Entry {
+            model: model.to_owned(),
+            origin: "manual".to_owned(),
+            quality: "listed".to_owned(),
+            source: None,
+            retrieved_at: "2026-10-01".to_owned(),
+            valid_from: None,
+            valid_to: None,
+            rates: Rates {
+                input: Some(input),
+                output: Some(output),
+                cache_read: Some(input / 10.0),
+                cache_write_5m: Some(input * 1.25),
+                cache_write_1h: Some(input * 2.0),
+            },
+            cache_factors: Default::default(),
+            tiers: Vec::new(),
+            modifiers: Vec::new(),
+        };
+        PriceBook {
+            snapshot_id: Some("x".into()),
+            sha256: None,
+            retrieved_at: "2026-10-01".to_owned(),
+            source: "test".to_owned(),
+            currency: "EUR".to_owned(),
+            fx: None,
+            entries: vec![entry("m-big", 10.0, 50.0), entry("m-small", 2.0, 10.0)],
+        }
+    }
+
+    #[test]
+    fn requested_and_ran_model_are_split_per_type_and_a_missing_one_stays_unknown() {
+        let d = worker_dataset(&[
+            (Some("sonnet"), "m-small", 2),
+            (Some("claude-opus-5-5"), "m-big", 1),
+            (Some("inherit"), "m-big", 1),
+            (None, "m-big", 1),
+        ]);
+        let r = analyse(&d, None, None, None);
+        let row = &r.by_type.unwrap()[0];
+        let find = |requested: Option<&str>| {
+            row.by_model
+                .iter()
+                .find(|s| s.requested.as_deref() == requested)
+                .unwrap()
+        };
+        assert_eq!(row.by_model.len(), 4);
+        assert_eq!(
+            (
+                find(Some("sonnet")).requested_kind,
+                find(Some("sonnet")).ran.as_str()
+            ),
+            ("alias", "m-small")
+        );
+        assert_eq!(find(Some("claude-opus-5-5")).requested_kind, "full_id");
+        assert_eq!(find(Some("inherit")).requested_kind, "inherit");
+        assert_eq!(
+            (
+                find(None).requested_kind,
+                find(None).requests,
+                find(None).input
+            ),
+            ("unknown", 1, 115)
+        );
+        assert!(find(None).eur.is_none() && find(None).lower_bound.is_none());
+        assert_eq!(row.by_model.iter().map(|s| s.requests).sum::<u64>(), 5);
+        assert!(r.model_hints.is_empty());
+    }
+
+    #[test]
+    fn inherited_pricier_model_is_a_hint_only_with_a_price_and_enough_agents() {
+        let agents = [
+            (Some("sonnet"), "m-small", 1),
+            (Some("sonnet"), "m-small", 1),
+            (Some("sonnet"), "m-small", 1),
+            (None, "m-small", 1),
+            (None, "m-big", 1),
+            (Some("inherit"), "m-big", 1),
+        ];
+        let d = worker_dataset(&agents);
+        // Without a price nothing is called pricier, and the note says so.
+        let r = analyse(&d, None, None, None);
+        assert!(r.model_hints.is_empty());
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("without a price snapshot"))
+        );
+        // With one: 2 of 3 agents without a model named ran on m-big, most agents on m-small.
+        let b = book();
+        let r = analyse(&d, None, None, Some(&b));
+        let h = &r.model_hints[0];
+        assert_eq!(
+            (
+                h.agents_without_model,
+                h.pricier_agents,
+                h.majority_model.as_str(),
+                h.majority_agents,
+                h.pricier_models["m-big"]
+            ),
+            (3, 2, "m-small", 4, 2)
+        );
+        // Too few agents without a model named: no hint.
+        let few = worker_dataset(&[
+            (Some("sonnet"), "m-small", 1),
+            (Some("sonnet"), "m-small", 1),
+            (None, "m-big", 1),
+            (None, "m-small", 1),
+        ]);
+        assert!(analyse(&few, None, None, Some(&b)).model_hints.is_empty());
+        // A model without a price is never pricier.
+        let unknown = worker_dataset(&[
+            (Some("sonnet"), "m-small", 1),
+            (None, "m-new", 1),
+            (None, "m-new", 1),
+            (None, "m-new", 1),
+        ]);
+        assert!(
+            analyse(&unknown, None, None, Some(&b))
+                .model_hints
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_amount_per_row_is_a_lower_bound_when_a_request_has_no_price() {
+        let d = worker_dataset(&[(Some("sonnet"), "m-small", 1), (None, "m-new", 1)]);
+        let b = book();
+        let r = analyse(&d, None, None, Some(&b));
+        let row = &r.by_type.unwrap()[0];
+        let find = |ran: &str| row.by_model.iter().find(|s| s.ran == ran).unwrap();
+        // 110 input tokens at 2 per million (fresh 10, cache read 100 at 0.2, write 5 at 2.5)
+        // and 7 output at 10 per million.
+        let small = find("m-small");
+        assert_eq!(small.lower_bound, Some(false));
+        assert!(small.eur.is_some_and(|e| e > 0.0));
+        // No entry for m-new: not priced, which is not 0.
+        let new = find("m-new");
+        assert_eq!((new.eur, new.lower_bound), (None, Some(true)));
     }
 }

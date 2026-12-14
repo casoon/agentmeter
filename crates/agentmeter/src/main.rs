@@ -3,17 +3,20 @@
 //! Reads the local Claude Code and Codex CLI session logs and reports totals and findings.
 //! Read-only.
 
+mod budget;
 mod captures;
 mod cli;
 mod menu;
+mod prices;
 mod render;
 
+use agentmeter_core::findings::evaluate_with;
 use agentmeter_core::instructions::{InstructionScan, LoadState};
 use agentmeter_core::model::{Dataset, PROBE_EMPTY_PLACE, Probe};
 use agentmeter_core::report::{ProjectRow, SessionRow, Summary, projects, sessions, summarize};
 use agentmeter_core::time::format_day;
 use agentmeter_core::toolcalls::{ToolAnalysis, ToolData};
-use agentmeter_core::{Compaction, DataQuality, Evaluation, Request, check, evaluate};
+use agentmeter_core::{Compaction, DataQuality, Evaluation, Request, check};
 use cli::{Check, Invocation, Options, Since, Tool};
 use render::{Report, Style};
 use runemark::{ColorMode, Console, ProgressMode, ProgressSink, TerminalProgress, Verdict};
@@ -86,6 +89,12 @@ pub struct Analysis {
     pub before_after: Option<agentmeter_core::before_after::BeforeAfter>,
     /// What `--retention` found.
     pub retention: Option<agentmeter_core::gaps::Retention>,
+    /// What `--budget` estimated.
+    pub budget: Option<agentmeter_core::budget::BudgetReport>,
+    /// What `--economics` reconstructed.
+    pub economics: Option<agentmeter_core::economics::EconomicsReport>,
+    /// What `--scenario` priced.
+    pub scenario: Option<agentmeter_core::scenario::ScenarioReport>,
     /// What `--ai-report` condensed from the analyses above.
     pub ai_report: Option<agentmeter_core::ai_report::AiReport>,
 }
@@ -186,14 +195,21 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
     Analysis {
         quality: dataset.quality(),
         requests_in_period: requests.len() as u64,
-        summary: options.summary.then(|| summarize(&requests, &compactions)),
+        summary: options.summary.then(|| {
+            let mut summary = summarize(&requests, &compactions);
+            summary.rate_limits = agentmeter_core::limits::windows(&dataset.rate_limits, since_ms);
+            summary
+        }),
         sessions: options.sessions.then(|| sessions(&requests, &compactions)),
         projects: options.projects.then(|| projects(&requests)),
         findings: options
             .findings
-            .then(|| evaluate(dataset, since_ms, probe.as_ref())),
+            .then(|| evaluate_with(dataset, since_ms, probe.as_ref(), prices::active())),
         probe,
         instructions: None,
+        budget: None,
+        economics: None,
+        scenario: None,
         ai_report: None,
         compare: options.compare.map(|days| {
             let (earlier, later) = agentmeter_core::compare::windows_before(now_ms, days);
@@ -227,7 +243,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         subagents: options.subagents.then(|| {
             // Tool calls read only for `--skills` do not feed the overlap check.
             let tools = source.tools.as_ref().filter(|_| options.tool_calls);
-            agentmeter_core::subagents::analyse(dataset, tools, since_ms)
+            agentmeter_core::subagents::analyse(dataset, tools, since_ms, prices::given())
         }),
         skills: None,
         compaction_causes: options.compaction_causes.then(|| {
@@ -358,6 +374,47 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     if let Some(code) = captures::store_action(options) {
         return code;
     }
+    let now_ms = now_ms();
+    if let Some(code) = prices::action(options, now_ms) {
+        return code;
+    }
+    if let Err(e) = prices::init(options) {
+        eprintln!("agentmeter: --prices: {e}");
+        return ExitCode::from(2);
+    }
+    // The price table is read first: a wrong one should not cost a read of all logs.
+    let with_actuals = !options.actuals.is_empty();
+    let budget_setup = if options.budget || options.economics || options.scenario || with_actuals {
+        match budget::setup(options, now_ms) {
+            Ok(setup) => Some(setup),
+            Err(e) => {
+                let flag = if with_actuals {
+                    "--actuals"
+                } else if options.scenario {
+                    "--scenario"
+                } else if options.economics {
+                    "--economics"
+                } else {
+                    "--budget"
+                };
+                eprintln!("agentmeter: {flag}: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+    let actuals_files = if with_actuals {
+        match budget::load_actuals(options) {
+            Ok(files) => files,
+            Err(e) => {
+                eprintln!("agentmeter: --actuals: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let instructions_dir = match options.instructions.as_deref().map(Path::new) {
         Some(dir) if !dir.is_dir() => {
             eprintln!(
@@ -395,16 +452,16 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    if options.save_daily {
+        return budget::save_daily(&sources, now_ms, options.json);
+    }
     if interactive {
         return menu::run(sources, now_ms);
     }
     let period = period_label(options.since, now_ms);
 
     let since_ms = options.since.map(|s| s.start_ms(now_ms));
-    let analyses: Vec<Analysis> = sources
+    let mut analyses: Vec<Analysis> = sources
         .iter_mut()
         .map(|s| {
             // The project filter applies before the analysis and before the probe chooses its
@@ -417,9 +474,56 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
             }
             let probe = (options.probe && s.tool == "claude")
                 .then(|| run_probe(s, since_ms, io::stderr().is_terminal(), instructions_dir));
-            analyse_all(s, options, now_ms, probe, instructions_dir, &period)
+            let mut analysis = analyse_all(s, options, now_ms, probe, instructions_dir, &period);
+            analysis.budget = budget_setup
+                .as_ref()
+                .filter(|_| options.budget)
+                .map(|setup| budget::analyse(s, setup, now_ms));
+            analysis
         })
         .collect();
+    let mut economics = Vec::new();
+    for s in &sources {
+        economics.push(match &budget_setup {
+            Some(setup) if options.economics => {
+                match budget::economics(s, setup, options, now_ms) {
+                    Ok(report) => Some(report),
+                    Err(e) => {
+                        eprintln!("agentmeter: --economics: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            _ => None,
+        });
+    }
+    for (a, e) in analyses.iter_mut().zip(economics) {
+        a.economics = e;
+    }
+    for (a, s) in analyses.iter_mut().zip(&sources) {
+        a.scenario = match &budget_setup {
+            Some(setup) if options.scenario => match budget::scenario(s, setup, options, now_ms) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    eprintln!("agentmeter: --scenario: {e}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => None,
+        };
+    }
+    let actuals = match &budget_setup {
+        Some(setup) if with_actuals => {
+            match budget::actuals(&sources, setup, &actuals_files, options, now_ms) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    eprintln!("agentmeter: --actuals: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        _ => None,
+    };
     if let Some(name) = &options.project
         && instructions_dir.is_none()
         && sources.iter().all(|s| s.dataset.requests.is_empty())
@@ -443,13 +547,20 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     } else if options.renderreport {
         println!("{}", render::renderreport_request(&reports));
     } else if options.json {
-        println!("{}", render::json(&reports));
+        println!("{}", render::json(&reports, actuals.as_ref()));
     } else {
         let terminal = std::io::stdout().is_terminal();
         let color = terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
         let style = Style::new(color, render::terminal_columns().filter(|_| terminal));
         let blocks: Vec<String> = reports.iter().map(|r| render::text(r, style)).collect();
         print!("{}", blocks.join("\n"));
+        if let Some(a) = &actuals {
+            print!(
+                "{}{}",
+                if blocks.is_empty() { "" } else { "\n" },
+                render::actuals_text(a, style)
+            );
+        }
     }
     ExitCode::SUCCESS
 }
@@ -505,6 +616,9 @@ pub fn report<'a>(
         compaction_causes: a.compaction_causes.as_ref(),
         before_after: a.before_after.as_ref(),
         retention: a.retention.as_ref(),
+        budget: a.budget.as_ref(),
+        economics: a.economics.as_ref(),
+        scenario: a.scenario.as_ref(),
         ai_report: a.ai_report.as_ref(),
     }
 }
@@ -527,6 +641,10 @@ fn ai_report(
         (options.compaction_causes, "compaction_causes"),
         (options.changed_on.is_some(), "before_after"),
         (options.retention, "retention"),
+        (options.budget, "budget"),
+        (options.economics, "economics"),
+        (options.scenario, "scenario"),
+        (!options.actuals.is_empty(), "actuals"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

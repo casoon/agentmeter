@@ -7,13 +7,36 @@ behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** `--subagents` groups agents by the type their log names (`agentType` of the agent's meta file) and shows type and recorded depth per agent; an agent another agent started is assigned to that parent where its log was read. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+- **CLI:** `--subagents` splits each agent type by the model its meta file asked for (alias, full id, `inherit`, none: unknown) and the model that ran, with an amount per row under `--prices` and a hint when agents with no model named run on a pricier model than most of their type. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+- **CLI:** the summary shows the thinking share of the output where the log records it (Claude Code and Codex), and for Codex the rate-limit readings the log carries: peak and latest share per window, and how many windows reached 90 % and 100 %.
+- **CLI:** `cache-rebuild` and the data-quality block list the reason the Claude Code log gives for a missed cache, in the log's own labels; the cause of a rebuild is not changed by it.
+
+- **CLI:** `--budget` prices a month (`--month`) with a price table in your `agentmeter.toml` and shows an estimate, the daily rate and a projection. Declared amount and estimate stay apart, a missing price is never 0, no network, no bundled prices. Details: [Budget](https://casoon.github.io/agentmeter/docs/reference/budget/).
+- **CLI:** `--save-daily` writes token counts per day and model to `<data dir>/daily/<tool>.json`, so `--budget` survives the deletion of old logs; only on request, numbers only.
+- **CLI:** `--prices-import <file> --format openrouter|litellm|agentmeter` turns a price file you downloaded into an unchangeable snapshot named by its hash; `--prices <id|file>` prices `--budget` and the cache estimate with it, `--prices-diff <a> <b>` compares two. No network code. Details: [Price snapshots](https://casoon.github.io/agentmeter/docs/reference/prices/).
+- **CLI:** `--budget` prices prompt-size tiers (Haiku 5.5 above 100,000 tokens), fast mode and region where the snapshot names them, and every price in the report carries `origin`, `quality`, `retrieved_at` and its validity window; a missing class, tier, modifier or exchange rate makes the figure a lower bound, never 0.
+- **CLI:** the data-quality block shows Claude Code's own cost estimate (`cost-state`), marked as estimated by the tool, apart from agentmeter's figures, plus counts of `speed`, `inference_geo` and web searches; no price changes. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+- **CLI:** `--economics` shows a month's cost per token class, your plan history (`[[plan]]` in `agentmeter.toml`, prorated by day) with the API list-price equivalent apart from what you declared, a break-even with range and assumptions (the quota is not local), cache hit rate scenarios, model-switch cost and a comparison with Claude Code's own `cost-state` estimate over the window it counted, with the requests its transcript does not store named apart. Every amount carries its kind and completeness. Details: [Economics](https://casoon.github.io/agentmeter/docs/reference/economics/).
+- **CLI:** `--scenario` prices a month's tokens again at other snapshots' prices, as other models, at other cache hit rates or with a token factor, and sub-agent requests as another model as a hypothesis. A price scenario, not evidence of performance; a missing price is never 0. Details: [Scenarios](https://casoon.github.io/agentmeter/docs/reference/scenarios/).
+- **CLI:** `--actuals <file>` reads what you paid (own format, or Anthropic's cost report that you fetched yourself) and sets each month and provider beside the reconstruction and the plan figures, never added; deviation in percent with possible causes as hypotheses, tax, fees and discount as their own items. Files are only read, no network. Details: [Paid amounts](https://casoon.github.io/agentmeter/docs/reference/actuals/).
+
 ### Changed
 
+- **CLI:** the daily file written by `--save-daily` is `schema_version` 2 and also splits by `speed`, region and prompt size; files of version 1 stay readable, their days count as "prompt size unknown". Details: [Budget](https://casoon.github.io/agentmeter/docs/reference/budget/).
+- **CLI:** `sources[].budget` gains `lines`, `native`, `prices.snapshot_id` and price provenance fields; existing fields and the `[prices]` table of `agentmeter.toml` work as before.
+- **Core:** `PriceBook` is the one source of prices; `cache-rebuild` no longer holds price constants (`evaluate_with` takes a book), `Config::price_for` is replaced by `Config::price_book`, and `daily::Days` is keyed by bucket.
 - **Pages:** the project site uses the current shared theme (0.27.0).
 - **Pages:** the footer links the matching CASOON service page.
 - **Pages:** the start page is also available in German at [`/de/`](https://casoon.github.io/agentmeter/de/), with a language switch in the header; documentation and examples stay English.
 - **Pages:** the start page shows one finding in the hero instead of the full output, followed by the way from the logs to a finding, the session start with `--probe`, the reports, what is read and the limits; the examples gain the `--probe` output on the sample logs.
 - **Pages:** the README demo and the findings example show the output of 0.4.1, with the file links of the evidence lines; the link targets name `/Users/me` instead of the author's home directory.
+
+### Fixed
+
+- **CLI:** the 1 h estimate of `cache-rebuild` prices cache reads per model (0.05× for Opus 5.5 and Sonnet 5.5, 0.025× for Fable and Mythos, 0.1× otherwise) instead of 0.1× for all; the verdict "lever" or "5 min fits" can change for those models.
 
 ## [0.4.1] - 2026-12-10
 

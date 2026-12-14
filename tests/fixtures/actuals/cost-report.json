@@ -1,0 +1,20 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "results": [
+        {"amount": "34.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "m-main usage", "inference_geo": "global", "model": "m-main", "service_tier": "standard", "speed": "standard", "token_type": "uncached_input_tokens", "workspace_id": null},
+        {"amount": "60.0", "context_window": "0-200k", "cost_type": "tokens", "currency": "USD", "description": "m-sub usage", "inference_geo": "global", "model": "m-sub", "service_tier": "standard", "speed": "standard", "token_type": "uncached_input_tokens", "workspace_id": null},
+        {"amount": "5.0", "context_window": null, "cost_type": "web_search", "currency": "USD", "description": "Web search usage", "inference_geo": null, "model": null, "service_tier": null, "speed": null, "token_type": null, "workspace_id": null}
+      ]
+    },
+    {
+      "starting_at": "2026-11-11T00:00:00Z",
+      "ending_at": "2026-11-12T00:00:00Z",
+      "results": []
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

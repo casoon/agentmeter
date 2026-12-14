@@ -1,0 +1,23 @@
+# Synthetic plan history for the tests: made-up names and prices.
+# The plan changes in the middle of November (30 days): 14 days of "small", 16 days of "large".
+[[plan]]
+tool = "claude"
+name = "small"
+monthly_price = 30
+from = 2026-09-10
+to = 2026-11-14
+
+[[plan]]
+tool = "claude"
+name = "large"
+monthly_price = 90
+from = 2026-11-15
+
+# A one-off purchase, 20 USD at 0.5 EUR per USD.
+[[plan_extra]]
+tool = "claude"
+label = "top-up"
+date = 2026-11-20
+price = 20
+currency = "USD"
+fx_rate = 0.5

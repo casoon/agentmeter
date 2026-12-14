@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "retrieved_at": "2026-10-28",
+  "source": "made-up prices for the synthetic demo model, not a price list",
+  "currency": "USD",
+  "fx": { "from": "USD", "to": "EUR", "rate": 0.92, "date": "2026-10-28", "source": "made-up demo rate", "kind": "user" },
+  "entries": [
+    {
+      "model": "claude-demo",
+      "origin": "manual",
+      "quality": "assumed",
+      "source": "made up for the demo",
+      "retrieved_at": "2026-10-28",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": { "input": 5.0, "output": 25.0 },
+      "cache_factors": { "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2.0 }
+    }
+  ]
+}
