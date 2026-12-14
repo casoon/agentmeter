@@ -112,13 +112,24 @@ reading, since part of the written context would have been written anyway.
 
 Claude Code writes a cumulative `cost-state` per session, with a cost and token counts per model.
 It is shown only as **estimated by the tool**. For each session the reconstruction is compared with
-it over the models both sides hold, in USD and so only with a book in USD. Tolerance is 2 %; the
+it over the models both sides hold, in USD and so only with a book in USD.
+
+The entry counts one run of the program, not the whole session: from its `startTime` (a resumed
+session starts a new count) to the moment it was written, at the end of a run. It has no timestamp
+of its own, so the end is the last line before the latest entry. Only requests inside this window
+are compared; the ones outside are counted (`requests_outside_window`), and a session with none
+inside is not comparable. Tolerance is 2 %; the
 hypothesis is that at least 95 % of the compared sessions are within it. The output gives the
 share, the sessions where the token counts agree (a deviation there is a price difference), the
 tool's cost of models the logs hold no request for (background calls the transcript does not
 store), the deviation of the totals, and the ten largest outliers with a cause class:
-`tool_price_unknown`, `tool_counts_more_tokens`, `logs_hold_more_tokens`, `fast_or_region`,
-`prompt_tier` or `price_differs`. Sessions that cannot be compared are counted by reason. The
+`tool_price_unknown`, `unlogged_side_requests`, `tool_counts_more_tokens`,
+`logs_hold_more_tokens`, `fast_or_region`, `prompt_tier` or `price_differs`.
+`unlogged_side_requests` means the tool counted more tokens and at least 90 % of the difference
+(uncalibrated) is cache reads: requests on the conversation's cache that the transcript does not
+store. On one author's logs (2026-12) they came to about one per user prompt, with a few hundred
+fresh tokens each; the tool bills them, so for these sessions the reconstruction is a lower bound.
+The output counts them apart and gives the share of sessions that agree or differ only by them. Sessions that cannot be compared are counted by reason. The
 result is reported, not assumed: on a log set where fewer sessions agree, the output says
 "not confirmed".
 

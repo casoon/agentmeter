@@ -1521,6 +1521,8 @@ Only with `--economics`; see [Economics](../economics/). Every amount in EUR is 
 - `sessions_within_tolerance` — compared sessions within the tolerance, for the models both sides hold.
 - `sessions_within_tolerance_full` — of them, those also within it when the tool's cost of models the logs hold no request for is counted.
 - `sessions_without_tool_state` — sessions in the logs with none.
+- `sessions_unlogged_side_requests` — compared sessions outside the tolerance with cause `unlogged_side_requests`.
+- `requests_outside_window` — requests of the compared sessions outside the window the tool counted (before the `startTime` of its run, after its latest entry), left out of the comparison.
 - `share_within_pct` — `sessions_within_tolerance` as a share of `sessions_compared`.
 - `tolerance_pct` — 2.
 - `tool_only_models_usd` — the tool's cost of models the logs hold no request for (background calls the transcript does not store), not in the comparison.
@@ -1528,7 +1530,7 @@ Only with `--economics`; see [Economics](../economics/). Every amount in EUR is 
 
 ### `sources[].economics.reconciliation.causes[]`
 
-- `cause` — `tool_price_unknown`, `tool_counts_more_tokens`, `logs_hold_more_tokens`, `fast_or_region`, `prompt_tier` or `price_differs`.
+- `cause` — `tool_price_unknown`, `unlogged_side_requests`, `tool_counts_more_tokens`, `logs_hold_more_tokens`, `fast_or_region`, `prompt_tier` or `price_differs`.
 - `sessions` — outliers with this cause.
 
 ### `sources[].economics.reconciliation.outliers[]`

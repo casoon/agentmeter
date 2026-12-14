@@ -462,9 +462,10 @@ shows what `/context` lists: category sizes, paths of memory files and names of 
   an estimate from your own price table, not a quota and not a bill.
 - Prices are never fetched: without a price file or `[prices]` table the cost reports stop and
   say so. Discounts, batch and priority prices are not modelled.
-- The reconstruction does not yet match Claude Code's own `cost-state` estimate in every session
-  (`--economics` shows how many agree and why the others differ), so treat a per-session amount
-  as an estimate.
+- The reconstruction is a lower bound where Claude Code makes requests its transcript does not
+  store (about one per prompt, on the conversation's cache; on one author's logs about 5 % of the
+  tool's own estimate). `--economics` compares every session with Claude Code's `cost-state` and
+  names these and the other differences.
 - The log formats are not official and change between versions; unknown fields and entries are
   counted and reported, not guessed.
 - Thresholds are uncalibrated. Hints are never errors.

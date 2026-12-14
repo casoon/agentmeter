@@ -42,6 +42,10 @@ pub struct RawLine<'a> {
     pub model_usage: Option<HashMap<String, RawModelCost>>,
     #[serde(rename = "hasUnknownModelCost", default)]
     pub has_unknown_model_cost: Option<bool>,
+    /// `cost-state` lines: when the process whose usage the entry counts started (ms since the
+    /// epoch). Kept loose, since other entry types may use the name differently.
+    #[serde(rename = "startTime", default)]
+    pub start_time: Option<serde_json::Value>,
 }
 
 /// One model's entry of a `cost-state` line: the cost and the tokens it was computed from.

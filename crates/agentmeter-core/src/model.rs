@@ -104,6 +104,12 @@ pub struct ToolSessionState {
     pub models: BTreeMap<String, ToolModelState>,
     /// `hasUnknownModelCost`: the tool itself had no price for a model of the session.
     pub unknown_model_cost: bool,
+    /// The window the tool counted (ms since the epoch): from the start of the process that
+    /// wrote the entry (`startTime`) to the last line before the latest entry. The entry has no
+    /// timestamp of its own and counts nothing outside this window (a resumed session restarts
+    /// it, requests after the last entry are not in it). `None` where the log does not say.
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
 }
 
 /// What reading the logs saw, including what could not be used. Nothing is dropped silently.

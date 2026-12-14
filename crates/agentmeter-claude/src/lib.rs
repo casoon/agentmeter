@@ -187,11 +187,16 @@ struct Reader {
 struct CostState {
     by_model: BTreeMap<String, ToolModelState>,
     unknown_model_cost: bool,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
 }
 
 /// What one file showed about how it begins.
 #[derive(Default)]
 struct FileFacts {
+    /// Time of the latest line with a timestamp: where a `cost-state` entry, which has none,
+    /// was written.
+    last_time_ms: Option<i64>,
     usage_lines: u64,
     /// `parentUuid` of the first user or assistant line; `None` until one was seen.
     first_message_is_root: Option<bool>,
@@ -250,6 +255,9 @@ impl Reader {
             if let Some(version) = line.version.as_deref() {
                 self.stats.note_version(version);
             }
+            if let Some(time) = line.timestamp.as_deref().and_then(parse_iso_ms) {
+                facts.last_time_ms = Some(time);
+            }
             let session = line
                 .session_id
                 .clone()
@@ -296,7 +304,7 @@ impl Reader {
                 }
                 Some("attachment") => self.run_notice(&line),
                 Some("system") => self.system(&line, session, project, source),
-                Some("cost-state") => self.cost_state(&line, session),
+                Some("cost-state") => self.cost_state(&line, session, facts.last_time_ms),
                 Some(kind) if KNOWN_TYPES.contains(&kind) => {}
                 Some(kind) => *self.stats.unknown_types.entry(kind.to_owned()).or_default() += 1,
                 None => {
@@ -354,10 +362,17 @@ impl Reader {
     }
 
     /// A `cost-state` line: the tool's own cumulative cost per model for the session.
-    fn cost_state(&mut self, line: &RawLine, session: String) {
+    fn cost_state(&mut self, line: &RawLine, session: String, written_ms: Option<i64>) {
         self.stats.cost_state_entries += 1;
         let state = self.cost_states.entry(session).or_default();
         state.unknown_model_cost |= line.has_unknown_model_cost.unwrap_or(false);
+        // Each process restarts the counter; the latest entry holds the latest process's figures.
+        if let Some(start) = line.start_time.as_ref().and_then(serde_json::Value::as_i64) {
+            state.start_ms = Some(state.start_ms.map_or(start, |s| s.max(start)));
+        }
+        if let Some(written) = written_ms {
+            state.end_ms = Some(state.end_ms.map_or(written, |e| e.max(written)));
+        }
         for (model, usage) in line.model_usage.iter().flatten() {
             // Cumulative: the largest value of each field is the last state.
             let at = state.by_model.entry(model.clone()).or_default();
@@ -809,6 +824,8 @@ impl Reader {
                 session: session.clone(),
                 models: state.by_model.clone(),
                 unknown_model_cost: state.unknown_model_cost,
+                start_ms: state.start_ms,
+                end_ms: state.end_ms,
             })
             .collect();
         Dataset {

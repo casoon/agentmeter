@@ -23,6 +23,9 @@ const OUTLIERS_LISTED: usize = 10;
 /// Token counts of a model that differ by more than this share (of the tool's) are "tokens
 /// differ". Uncalibrated.
 const TOKEN_TOLERANCE_PCT: f64 = 1.0;
+/// Share of the tool's extra tokens that are cache reads, from which they are read as requests
+/// the transcript does not store. Uncalibrated.
+const SIDE_REQUEST_READ_SHARE: f64 = 0.9;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Usd {
@@ -39,8 +42,8 @@ pub struct Outlier {
     pub reconstructed: Usd,
     /// Reconstruction against the tool's figure in percent; `null` when the tool's is 0.
     pub deviation_pct: Option<f64>,
-    /// One of `tool_price_unknown`, `tool_counts_more_tokens`, `logs_hold_more_tokens`,
-    /// `fast_or_region`, `prompt_tier`, `price_differs`.
+    /// One of `tool_price_unknown`, `unlogged_side_requests`, `tool_counts_more_tokens`,
+    /// `logs_hold_more_tokens`, `fast_or_region`, `prompt_tier`, `price_differs`.
     pub cause: &'static str,
     /// Model names, as the logs write them, that both the logs and the tool's state hold.
     pub models: Vec<String>,
@@ -87,6 +90,13 @@ pub struct Reconciliation {
     pub confirmed: Option<bool>,
     /// Sessions with requests in the logs and no `cost-state` entry.
     pub sessions_without_tool_state: u64,
+    /// Compared sessions outside the tolerance whose difference is requests the transcript does
+    /// not store (cause `unlogged_side_requests`): the tool bills them, the logs cannot show
+    /// them, so the reconstruction is a lower bound there.
+    pub sessions_unlogged_side_requests: u64,
+    /// Requests of the compared sessions left out because they lie outside the window the tool
+    /// counted (before the start of its process or after its latest entry).
+    pub requests_outside_window: u64,
     /// Over the compared sessions: the tool's cost of the models both sides hold, and ours.
     pub tool_total: Option<Usd>,
     pub reconstructed_total: Option<Usd>,
@@ -121,6 +131,8 @@ fn empty(reason: String) -> Reconciliation {
         sessions_tokens_agree_within: 0,
         confirmed: None,
         sessions_without_tool_state: 0,
+        sessions_unlogged_side_requests: 0,
+        requests_outside_window: 0,
         tool_total: None,
         reconstructed_total: None,
         deviation_pct_total: None,
@@ -147,6 +159,7 @@ fn normal(model: &str) -> &str {
 #[derive(Default)]
 struct ModelSum {
     tokens: u64,
+    cache_read: u64,
     native: f64,
     /// A price modifier applied or was missing (fast mode, region).
     modified: bool,
@@ -154,8 +167,9 @@ struct ModelSum {
     tiered: bool,
 }
 
-/// Compares every session that has both requests and a `cost-state`, over all requests in the
-/// logs (not only one month: the tool's figure is cumulative over the whole session).
+/// Compares every session that has both requests and a `cost-state`, over the requests inside
+/// the window the tool counted (not only one month: the tool's figure is cumulative over the
+/// process that wrote it).
 pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
     if dataset.tool_states.is_empty() {
         return empty(
@@ -187,6 +201,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
     let mut outliers: Vec<Outlier> = Vec::new();
     let (mut compared, mut within, mut within_full) = (0u64, 0u64, 0u64);
     let (mut agree, mut agree_within) = (0u64, 0u64);
+    let mut outside_window = 0u64;
     let (mut tool_total, mut ours_total, mut tool_only_total) = (0.0, 0.0, 0.0);
     for state in &dataset.tool_states {
         let Some(requests) = by_session.get(state.session.as_str()) else {
@@ -198,9 +213,30 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
                 .or_default() += 1;
             continue;
         };
+        let in_window = |r: &&&Request| {
+            state.start_ms.is_none_or(|s| r.time_ms >= s)
+                && state.end_ms.is_none_or(|e| r.time_ms <= e)
+        };
+        let counted: Vec<&Request> = requests
+            .iter()
+            .filter(|r| r.context() + r.output > 0)
+            .filter(in_window)
+            .copied()
+            .collect();
+        let outside = requests
+            .iter()
+            .filter(|r| r.context() + r.output > 0)
+            .count()
+            - counted.len();
+        if counted.is_empty() && outside > 0 {
+            *not_comparable
+                .entry("no request of the session inside the window the tool counted".to_owned())
+                .or_default() += 1;
+            continue;
+        }
         let mut models: BTreeMap<&str, ModelSum> = BTreeMap::new();
         let mut why: Option<String> = None;
-        for r in requests.iter().filter(|r| r.context() + r.output > 0) {
+        for r in counted {
             let (_, resolved) = resolver.lookup(r.time_ms, &r.model);
             let Resolved::Entry(index, _) = resolved else {
                 why.get_or_insert_with(|| {
@@ -228,6 +264,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
             }
             let sum = models.entry(normal(&r.model)).or_default();
             sum.tokens += r.context() + r.output;
+            sum.cache_read += r.cache_read;
             sum.native += p.native;
             sum.modified |= !p.unmatched.is_empty() || (p.multiplier - 1.0).abs() > f64::EPSILON;
             sum.tiered |= matches!(tier, TierUse::Tier(_));
@@ -237,11 +274,12 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
             continue;
         }
         // The tool's figure by normalised model name.
-        let mut theirs: BTreeMap<&str, (f64, u64)> = BTreeMap::new();
+        let mut theirs: BTreeMap<&str, (f64, u64, u64)> = BTreeMap::new();
         for (name, m) in &state.models {
             let at = theirs.entry(normal(name)).or_default();
             at.0 += m.cost_usd;
             at.1 += m.input + m.output + m.cache_read + m.cache_write;
+            at.2 += m.cache_read;
         }
         // Like with like: only models both sides hold. The tool also bills background calls
         // (titles, summaries) whose requests the transcript does not store.
@@ -264,6 +302,8 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
         let tool_tokens: u64 = matched.iter().map(|m| theirs[m].1).sum();
         let ours: f64 = matched.iter().map(|m| models[m].native).sum();
         let our_tokens: u64 = matched.iter().map(|m| models[m].tokens).sum();
+        let tool_reads: u64 = matched.iter().map(|m| theirs[m].2).sum();
+        let our_reads: u64 = matched.iter().map(|m| models[m].cache_read).sum();
         let tool_only: f64 = theirs
             .iter()
             .filter(|(m, _)| !models.contains_key(**m))
@@ -278,6 +318,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
         ours_total += ours;
         tool_only_total += tool_only;
         compared += 1;
+        outside_window += outside as u64;
         let deviation = (tool_cost > 0.0).then(|| (ours - tool_cost) / tool_cost * 100.0);
         let ok = match deviation {
             Some(d) => d.abs() <= SESSION_TOLERANCE_PCT,
@@ -315,6 +356,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
             cause: cause(
                 state.unknown_model_cost,
                 (our_tokens, tool_tokens),
+                (our_reads, tool_reads),
                 matched.iter().map(|m| &models[m]),
             ),
             models: matched.iter().map(|m| (*m).to_owned()).collect(),
@@ -333,6 +375,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
             .then(a.session.cmp(&b.session))
     });
     outliers.truncate(OUTLIERS_LISTED);
+    let side = causes.get("unlogged_side_requests").copied().unwrap_or(0);
     let share =
         (compared > 0).then(|| (within as f64 / compared as f64 * 10_000.0).round() / 100.0);
     let confirmed = share.map(|s| s >= CONFIRMED_SHARE_PCT);
@@ -352,6 +395,14 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
                 sessions - compared
             ),
             None => format!("None of the {sessions} sessions with a cost-state could be compared."),
+        } + &if side > 0 {
+            format!(" {side} more differ by tokens that are almost all cache reads the tool counted and the transcript does not hold: requests it does not store (a side request per turn on the conversation's cache). For those sessions the reconstruction is a lower bound; with them {} of {compared} sessions ({:.1} %) agree or differ only by such requests.", within + side, (within + side) as f64 / compared.max(1) as f64 * 100.0)
+        } else {
+            String::new()
+        } + &if outside_window > 0 {
+            format!(" {outside_window} requests of the compared sessions lie outside the window the tool counted (before its process started or after its latest entry) and are left out.")
+        } else {
+            String::new()
         },
         interpretation: match confirmed {
             Some(true) => "The reconstruction and the tool's estimate agree for most sessions, so the token reading and the prices are consistent with the tool's. The tool's figure is itself an estimate at list prices, so this says nothing about an invoice.".to_owned(),
@@ -385,6 +436,8 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
         sessions_tokens_agree_within: agree_within,
         confirmed,
         sessions_without_tool_state: without_state,
+        sessions_unlogged_side_requests: side,
+        requests_outside_window: outside_window,
         tool_total: (compared > 0).then_some(Usd {
             usd: tool_total,
             kind: KIND_TOOL,
@@ -413,6 +466,7 @@ pub fn run(dataset: &Dataset, book: &PriceBook) -> Reconciliation {
 fn cause<'a>(
     unknown_model_cost: bool,
     (ours, theirs): (u64, u64),
+    (our_reads, their_reads): (u64, u64),
     models: impl Iterator<Item = &'a ModelSum>,
 ) -> &'static str {
     if unknown_model_cost {
@@ -421,11 +475,17 @@ fn cause<'a>(
     if theirs > 0
         && (ours as f64 - theirs as f64).abs() / theirs as f64 * 100.0 > TOKEN_TOLERANCE_PCT
     {
-        return if theirs > ours {
-            "tool_counts_more_tokens"
-        } else {
-            "logs_hold_more_tokens"
-        };
+        if theirs > ours {
+            // Requests the transcript does not store (a side request per turn on the
+            // conversation's cache) show as extra tokens that are almost all cache reads.
+            let extra_reads = their_reads.saturating_sub(our_reads) as f64;
+            return if extra_reads >= SIDE_REQUEST_READ_SHARE * (theirs - ours) as f64 {
+                "unlogged_side_requests"
+            } else {
+                "tool_counts_more_tokens"
+            };
+        }
+        return "logs_hold_more_tokens";
     }
     let models: Vec<&ModelSum> = models.collect();
     if models.iter().any(|m| m.modified) {
@@ -516,6 +576,8 @@ mod tests {
             session: session.to_owned(),
             models,
             unknown_model_cost: false,
+            start_ms: None,
+            end_ms: None,
         }
     }
 
@@ -566,9 +628,13 @@ mod tests {
 
     #[test]
     fn a_different_token_count_is_named_before_the_price_and_other_models_are_set_apart() {
-        // The tool counts three times the cache reads the logs hold.
+        // The tool counts three times the cache reads the logs hold: requests the transcript
+        // does not store.
         let mut more = state("t", "m", COST * 3.0);
         more.models.get_mut("m").unwrap().cache_read = 300_000;
+        // The tool counts more output and writes, not only reads.
+        let mut other = state("o", "m", COST * 3.0);
+        other.models.get_mut("m").unwrap().output = 200_000;
         // The logs hold more tokens than the tool counted.
         let mut fewer = state("f", "m", COST * 0.5);
         fewer.models.get_mut("m").unwrap().cache_read = 10_000;
@@ -586,19 +652,21 @@ mod tests {
         let dataset = Dataset {
             requests: vec![
                 request("t", "m"),
+                request("o", "m"),
                 request("f", "m"),
                 request("b", "m"),
                 request("u", "m"),
             ],
-            tool_states: vec![more, fewer, background, state("u", "n", COST)],
+            tool_states: vec![more, other, fewer, background, state("u", "n", COST)],
             ..Dataset::default()
         };
         let r = run(&dataset, &book());
         let cause_of = |s: &str| r.outliers.iter().find(|o| o.session == s).unwrap().cause;
-        assert_eq!(cause_of("t"), "tool_counts_more_tokens");
+        assert_eq!(cause_of("t"), "unlogged_side_requests");
+        assert_eq!(cause_of("o"), "tool_counts_more_tokens");
         assert_eq!(cause_of("f"), "logs_hold_more_tokens");
         assert!(r.outliers.iter().all(|o| o.session != "b"));
-        assert_eq!(r.sessions_compared, 3, "t, f and b; u shares no model");
+        assert_eq!(r.sessions_compared, 4, "t, o, f and b; u shares no model");
         assert_eq!(r.sessions_within_tolerance, 1);
         // `b` agrees on the shared model but not on the whole session.
         assert_eq!(r.sessions_within_tolerance_full, 0);
@@ -606,6 +674,45 @@ mod tests {
         assert_eq!(
             r.not_comparable[0].reason,
             "no model in common between the logs and the tool's state"
+        );
+    }
+
+    #[test]
+    fn only_requests_inside_the_window_the_tool_counted_are_compared() {
+        let at = |ms: i64| Request {
+            time_ms: ms,
+            ..request("w", "m")
+        };
+        // Before the process started (an earlier run of a resumed session) and after the latest
+        // entry: neither is in the tool's figure.
+        let mut early_late = state("w", "m", COST);
+        early_late.start_ms = Some(1_000);
+        early_late.end_ms = Some(2_000);
+        let mut outside = state("x", "m", COST);
+        outside.start_ms = Some(5_000);
+        let dataset = Dataset {
+            requests: vec![
+                at(500),
+                at(1_500),
+                at(2_500),
+                Request {
+                    time_ms: 100,
+                    ..request("x", "m")
+                },
+            ],
+            tool_states: vec![early_late, outside],
+            ..Dataset::default()
+        };
+        let r = run(&dataset, &book());
+        assert_eq!(r.sessions_compared, 1);
+        assert_eq!(
+            r.sessions_within_tolerance, 1,
+            "one request in the window, as counted"
+        );
+        assert_eq!(r.requests_outside_window, 2);
+        assert_eq!(
+            r.not_comparable[0].reason,
+            "no request of the session inside the window the tool counted"
         );
     }
 

@@ -329,6 +329,14 @@ fn cost_state_is_counted_and_the_last_cumulative_state_per_session_is_used() {
         (m.cost_usd, m.input, m.output, m.cache_read),
         (0.0625, 1, 1, 0)
     );
+    // The window the tool counted: from the process start to the last line before the latest
+    // entry (10:00:00 to 10:00:04 and 10:00:05 on 2026-03-01).
+    let start = 1_772_359_200_000;
+    assert_eq!(
+        (states["sess-cs"].start_ms, states["sess-cs"].end_ms),
+        (Some(start), Some(start + 4_000))
+    );
+    assert_eq!(states["sess-cs2"].end_ms, Some(start + 5_000));
     // cost-state lines are no requests and no unknown entry type.
     assert_eq!(d.requests.len(), 4);
     assert!(d.stats.unknown_types.is_empty());
