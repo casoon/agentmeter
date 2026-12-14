@@ -1,8 +1,9 @@
 //! `--subagents`: which consumption belongs to main sessions and which to delegated agents, which
 //! streams were active at the same time, and which files several of them touched.
 //!
-//! Only parents the logs name are used (Claude Code: the session folder of a sub-agent's log;
-//! Codex: the spawn record, the fork id, or the parent history copied into the rollout). A
+//! Only parents the logs name are used (Claude Code: the session folder of a sub-agent's log, or
+//! the parent agent its meta file names; Codex: the spawn record, the fork id, or the parent
+//! history copied into the rollout). A
 //! project name or closeness in time never makes a delegation: an agent without a named parent
 //! stays unassigned. Requests are partitioned, never added twice: direct requests of sessions,
 //! requests of assigned agents (nested ones included once, under their root session) and
@@ -82,6 +83,11 @@ pub struct Child {
     /// Steps from the root session along named parents (1 is a direct child); `null` when the
     /// chain does not reach a session.
     pub depth: Option<u64>,
+    /// The kind of agent as the log names it (Claude Code: `agentType` of the agent's meta file,
+    /// e.g. `Explore`); `null` when the log has none.
+    pub agent_type: Option<String>,
+    /// The chain depth the log itself records for the agent (`spawnDepth`); `null` when absent.
+    pub spawn_depth: Option<u64>,
     pub project: String,
     pub file: String,
     pub first: String,
@@ -195,6 +201,18 @@ pub struct Totals {
     pub unassigned: Usage,
 }
 
+/// Agents of one type as the log names it. Types the log does not name are listed as `unknown`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TypeRow {
+    pub agent_type: String,
+    pub agents: u64,
+    /// Agents of this type with a logged run time.
+    pub agents_with_logged_run: u64,
+    /// Their logged run times added up; `null` when none has one.
+    pub logged_run_ms: Option<u64>,
+    pub usage: Usage,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SubagentReport {
     pub method: &'static str,
@@ -206,6 +224,8 @@ pub struct SubagentReport {
     pub roots: Vec<Root>,
     /// Agents without a usable parent chain; same fields as `children`.
     pub unassigned: Vec<Child>,
+    /// Agents by the type the log names, largest input first; `null` when no agent log names one.
+    pub by_type: Option<Vec<TypeRow>>,
     pub overlaps: Vec<Overlap>,
     pub counterexamples: Vec<String>,
     pub notes: Vec<String>,
@@ -324,6 +344,47 @@ fn examples<'a>(
         .collect()
 }
 
+/// Agents grouped by the type their log names; `None` when none of them names one.
+fn by_type<'a>(children: impl Iterator<Item = &'a Child>) -> Option<Vec<TypeRow>> {
+    let mut rows: BTreeMap<&str, TypeRow> = BTreeMap::new();
+    let mut named = false;
+    for c in children {
+        named |= c.agent_type.is_some();
+        let name = c.agent_type.as_deref().unwrap_or("unknown");
+        let row = rows.entry(name).or_insert_with(|| TypeRow {
+            agent_type: name.to_owned(),
+            agents: 0,
+            agents_with_logged_run: 0,
+            logged_run_ms: None,
+            usage: Usage::default(),
+        });
+        row.agents += 1;
+        row.agents_with_logged_run += u64::from(c.logged_runs > 0);
+        if let Some(ms) = c.logged_run_ms {
+            *row.logged_run_ms.get_or_insert(0) += ms;
+        }
+        let u = &c.usage;
+        row.usage.requests += u.requests;
+        row.usage.input += u.input;
+        row.usage.fresh += u.fresh;
+        row.usage.cache_read += u.cache_read;
+        row.usage.cache_write += u.cache_write;
+        row.usage.output += u.output;
+        for (model, n) in &u.models {
+            *row.usage.models.entry(model.clone()).or_default() += n;
+        }
+    }
+    if !named {
+        return None;
+    }
+    let mut rows: Vec<TypeRow> = rows.into_values().collect();
+    rows.sort_by(|a, b| {
+        (std::cmp::Reverse(a.usage.input), &a.agent_type)
+            .cmp(&(std::cmp::Reverse(b.usage.input), &b.agent_type))
+    });
+    Some(rows)
+}
+
 /// Builds the report for the requests at or after `since_ms`. `tools` is present with
 /// `--tool-calls`.
 pub fn analyse(
@@ -427,6 +488,8 @@ pub fn analyse(
             parent: s.link.and_then(|l| l.parent.clone()),
             parent_basis: s.link.and_then(|l| l.basis),
             depth: s.root.as_ref().map(|_| s.ancestry.len() as u64),
+            agent_type: s.link.and_then(|l| l.agent_type.clone()),
+            spawn_depth: s.link.and_then(|l| l.spawn_depth),
             project: s.project.clone(),
             file: s.file.clone(),
             first: format_iso(s.requests[0].time_ms),
@@ -727,6 +790,8 @@ pub fn analyse(
         .count() as u64;
     counts.max_depth = roots.iter().map(|r| r.max_depth).max().unwrap_or(0);
 
+    let by_type = by_type(roots.iter().flat_map(|r| &r.children).chain(&unassigned));
+
     let mut counterexamples = Vec::new();
     if counts.overlaps_time_only > 0 {
         counterexamples.push(format!(
@@ -750,7 +815,7 @@ pub fn analyse(
     }
     let mut notes = vec![
         "Agents are linked only where the log names the parent (Claude Code: the session folder \
-         of the agent's log; Codex: spawn record, fork id or the copied parent history, the \
+         of the agent's log, or the parent agent its meta file names; Codex: spawn record, fork id or the copied parent history, the \
          weakest). Project name and time never link."
             .to_owned(),
         "A run is a stretch of requests less than an hour apart; its length is first to last \
@@ -834,6 +899,7 @@ pub fn analyse(
         totals,
         roots,
         unassigned,
+        by_type,
         overlaps,
         counterexamples,
         notes,
@@ -862,6 +928,10 @@ mod tests {
             cache_write_1h: 0,
             output: 7,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
     }
 
@@ -871,6 +941,8 @@ mod tests {
             agent: agent.into(),
             parent: parent.map(str::to_owned),
             basis: parent.map(|_| "spawn_record"),
+            agent_type: None,
+            spawn_depth: None,
         }
     }
 
@@ -964,6 +1036,35 @@ mod tests {
         // Direct and delegated usage keep their model mix apart.
         assert_eq!(root.direct.models["m-big"], 2);
         assert_eq!(root.delegated.models["m-small"], 3);
+    }
+
+    #[test]
+    fn agents_are_grouped_by_the_type_the_log_names() {
+        let mut d = dataset();
+        assert!(analyse(&d, None, None).by_type.is_none(), "no type named");
+        for (link, kind) in d.agent_links.iter_mut().zip(["Explore", "Explore", "plan"]) {
+            link.agent_type = Some(kind.to_owned());
+        }
+        let r = analyse(&d, None, None);
+        let rows = r.by_type.expect("types are named");
+        let row = |name: &str| rows.iter().find(|t| t.agent_type == name).unwrap();
+        // a1 (two requests) and a2 (one) are Explore, o1 is plan; the looping pair is unnamed.
+        assert_eq!(
+            (row("Explore").agents, row("Explore").usage.requests),
+            (2, 3)
+        );
+        assert_eq!((row("plan").agents, row("plan").usage.requests), (1, 1));
+        assert_eq!(
+            (row("unknown").agents, row("unknown").usage.requests),
+            (2, 2)
+        );
+        assert_eq!(rows.iter().map(|t| t.agents).sum::<u64>(), r.counts.agents);
+        let a1 = &r.roots[0]
+            .children
+            .iter()
+            .find(|c| c.agent.as_deref() == Some("a1"))
+            .unwrap();
+        assert_eq!(a1.agent_type.as_deref(), Some("Explore"));
     }
 
     #[test]

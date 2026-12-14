@@ -17,7 +17,9 @@
 pub mod instructions;
 mod raw;
 
-use agentmeter_core::model::{AgentLink, Compaction, Dataset, ReadStats, Request, SessionStart};
+use agentmeter_core::model::{
+    AgentLink, Compaction, Dataset, RateLimitSample, ReadStats, Request, SessionStart,
+};
 use agentmeter_core::time::parse_iso_ms;
 use agentmeter_core::toolcalls::{ToolData, ToolEvent, ToolKind, ToolStats, ToolStatus};
 use raw::{RawCompacted, RawEvent, RawItem, RawLine, RawMeta, RawTokens, RawTurnContext};
@@ -44,9 +46,8 @@ const KNOWN_TYPES: &[&str] = &[
     "realtime_item",
 ];
 
-/// Usage fields that are known but not needed: reasoning is part of `output_tokens`, and
-/// `total_tokens` is `input + output`.
-const KNOWN_USAGE_FIELDS: &[&str] = &["reasoning_output_tokens", "total_tokens"];
+/// Usage fields that are known but not needed: `total_tokens` is `input + output`.
+const KNOWN_USAGE_FIELDS: &[&str] = &["total_tokens"];
 
 /// Largest window a compressed rollout may declare; a larger one is refused before anything is
 /// allocated (ruzstd's own default, stated here so the bound is visible).
@@ -375,6 +376,8 @@ struct Totals {
     cached: u64,
     write: u64,
     output: u64,
+    /// Part of `output`; the log may not record it.
+    reasoning: u64,
 }
 
 impl Totals {
@@ -384,6 +387,7 @@ impl Totals {
             cached: tokens.cached_input_tokens.unwrap_or(0),
             write: tokens.cache_write_input_tokens.unwrap_or(0),
             output: tokens.output_tokens.unwrap_or(0),
+            reasoning: tokens.reasoning_output_tokens.unwrap_or(0),
         }
     }
 
@@ -394,13 +398,20 @@ impl Totals {
             cached: self.cached.checked_sub(earlier.cached)?,
             write: self.write.checked_sub(earlier.write)?,
             output: self.output.checked_sub(earlier.output)?,
+            // A reset of this counter alone does not invalidate the other counters.
+            reasoning: self.reasoning.saturating_sub(earlier.reasoning),
         })
     }
 }
 
+/// Share, reset time and reached label of a rate-limit reading, the share as its bits.
+type LimitState = (u64, Option<i64>, Option<String>);
+
 /// What one file showed.
 #[derive(Default)]
 struct FileFacts {
+    /// The last rate-limit reading per (limit, window minutes) of this file.
+    last_limits: std::collections::HashMap<(String, u64), LimitState>,
     usage_events: u64,
     /// A first event with a changed total was counted.
     started: bool,
@@ -433,6 +444,8 @@ struct Reader {
     /// Events already counted from another file (a sub-agent rollout replays its parent).
     seen_events: HashSet<(String, u64, u64, u64)>,
     seen_compactions: HashSet<String>,
+    rate_limits: Vec<RateLimitSample>,
+    seen_limits: HashSet<(i64, String, u64, u64)>,
     collect_tools: bool,
     calls: std::collections::HashMap<String, ToolEvent>,
     outputs: std::collections::HashMap<String, Option<u64>>,
@@ -521,6 +534,8 @@ impl Reader {
                 agent: facts.session,
                 parent,
                 basis,
+                agent_type: None,
+                spawn_depth: None,
             });
         } else {
             let reason = if facts.foreign_meta || facts.forked {
@@ -565,9 +580,13 @@ impl Reader {
             Some("event_msg") => {
                 if let Some(event) = payload::<RawEvent>(&line)
                     && event.kind.as_deref() == Some("token_count")
-                    && let Some(info) = event.info
                 {
-                    self.token_count(&line, info, source, facts);
+                    if let Some(limits) = event.rate_limits {
+                        self.rate_limits(&line, limits, source, facts);
+                    }
+                    if let Some(info) = event.info {
+                        self.token_count(&line, info, source, facts);
+                    }
                 }
             }
             Some("compacted") => self.compacted(&line, source, facts),
@@ -706,6 +725,52 @@ impl Reader {
         }
     }
 
+    /// The provider's rate-limit readings of a `token_count` event. A reading that repeats the
+    /// previous one of its file (same limit, window, share and reset) is kept once; a parent's
+    /// readings replayed in a sub-agent rollout are kept once overall.
+    fn rate_limits(
+        &mut self,
+        line: &RawLine,
+        limits: raw::RawRateLimits,
+        source: usize,
+        facts: &mut FileFacts,
+    ) {
+        let Some(time_ms) = line.timestamp.as_deref().and_then(parse_iso_ms) else {
+            return;
+        };
+        let limit = limits.limit_id.unwrap_or_default();
+        for window in [limits.primary, limits.secondary].into_iter().flatten() {
+            let (Some(used), Some(minutes)) = (window.used_percent, window.window_minutes) else {
+                continue;
+            };
+            let resets_at_ms = window.resets_at.map(|s| s.saturating_mul(1000));
+            let reached = limits.rate_limit_reached_type.clone();
+            let state = (used.to_bits(), resets_at_ms, reached.clone());
+            if facts
+                .last_limits
+                .insert((limit.clone(), minutes), state.clone())
+                .is_some_and(|before| before == state)
+            {
+                continue;
+            }
+            if !self
+                .seen_limits
+                .insert((time_ms, limit.clone(), minutes, used.to_bits()))
+            {
+                continue;
+            }
+            self.rate_limits.push(RateLimitSample {
+                source,
+                time_ms,
+                limit: limit.clone(),
+                window_minutes: minutes,
+                used_percent: used,
+                resets_at_ms,
+                reached,
+            });
+        }
+    }
+
     fn token_count(
         &mut self,
         line: &RawLine,
@@ -738,6 +803,7 @@ impl Reader {
                     .or_default() += 1;
             }
         }
+        let reasoning_recorded = total_raw.reasoning_output_tokens.is_some();
         let total = Totals::of(&total_raw);
         if total == facts.previous {
             // Rate-limit updates repeat the unchanged total.
@@ -802,6 +868,10 @@ impl Reader {
             cache_write_1h: 0,
             output: delta.output,
             window: info.model_context_window,
+            thinking: reasoning_recorded.then(|| delta.reasoning.min(delta.output)),
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         });
     }
 
@@ -836,6 +906,7 @@ impl Reader {
     }
 
     fn finish(mut self) -> Dataset {
+        self.rate_limits.sort_by_key(|s| (s.time_ms, s.source));
         self.requests.sort_by(|a, b| {
             (a.time_ms, &a.session, a.source, a.output)
                 .cmp(&(b.time_ms, &b.session, b.source, b.output))
@@ -852,6 +923,8 @@ impl Reader {
             agent_links: self.agent_links,
             agent_runs: Vec::new(),
             agent_runs_unlinked: 0,
+            cache_misses: Default::default(),
+            rate_limits: self.rate_limits,
             stats: self.stats,
         }
     }

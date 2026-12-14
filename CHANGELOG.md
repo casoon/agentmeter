@@ -7,6 +7,16 @@ behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** `--subagents` groups agents by the type their log names (`agentType` of the agent's meta file) and shows type and recorded depth per agent; an agent another agent started is assigned to that parent where its log was read. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+- **CLI:** the summary shows the thinking share of the output where the log records it (Claude Code and Codex), and for Codex the rate-limit readings the log carries: peak and latest share per window, and how many windows reached 90 % and 100 %.
+- **CLI:** `cache-rebuild` and the data-quality block list the reason the Claude Code log gives for a missed cache, in the log's own labels; the cause of a rebuild is not changed by it.
+
+- **CLI:** `--budget` prices a month (`--month`) with a price table in your `agentmeter.toml` and shows an estimate, the daily rate and a projection. Declared amount and estimate stay apart, a missing price is never 0, no network, no bundled prices. Details: [Budget](https://casoon.github.io/agentmeter/docs/reference/budget/).
+- **CLI:** `--save-daily` writes token counts per day and model to `<data dir>/daily/<tool>.json`, so `--budget` survives the deletion of old logs; only on request, numbers only.
+- **CLI:** the data-quality block shows Claude Code's own cost estimate (`cost-state`), marked as estimated by the tool, apart from agentmeter's figures, plus counts of `speed`, `inference_geo` and web searches; no price changes. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+
 ### Changed
 
 - **Pages:** the project site uses the current shared theme (0.27.0).
@@ -14,6 +24,10 @@ behaviour.
 - **Pages:** the start page is also available in German at [`/de/`](https://casoon.github.io/agentmeter/de/), with a language switch in the header; documentation and examples stay English.
 - **Pages:** the start page shows one finding in the hero instead of the full output, followed by the way from the logs to a finding, the session start with `--probe`, the reports, what is read and the limits; the examples gain the `--probe` output on the sample logs.
 - **Pages:** the README demo and the findings example show the output of 0.4.1, with the file links of the evidence lines; the link targets name `/Users/me` instead of the author's home directory.
+
+### Fixed
+
+- **CLI:** the 1 h estimate of `cache-rebuild` prices cache reads per model (0.05× for Opus 5.5 and Sonnet 5.5, 0.025× for Fable and Mythos, 0.1× otherwise) instead of 0.1× for all; the verdict "lever" or "5 min fits" can change for those models.
 
 ## [0.4.1] - 2026-12-10
 

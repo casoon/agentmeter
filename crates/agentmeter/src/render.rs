@@ -107,6 +107,7 @@ pub struct Report<'a> {
     pub compaction_causes: Option<&'a agentmeter_core::compaction::CausesReport>,
     pub before_after: Option<&'a agentmeter_core::before_after::BeforeAfter>,
     pub retention: Option<&'a agentmeter_core::gaps::Retention>,
+    pub budget: Option<&'a agentmeter_core::budget::BudgetReport>,
     pub ai_report: Option<&'a agentmeter_core::ai_report::AiReport>,
 }
 
@@ -230,6 +231,9 @@ pub fn text(report: &Report, style: Style) -> String {
     if let Some(findings) = report.findings {
         out += &findings_text(findings, report.probe, report.places, style);
     }
+    if let Some(b) = report.budget {
+        out += &budget_text(b, style);
+    }
     if let Some(c) = report.compare {
         out += &compare_text(c, style);
     }
@@ -302,6 +306,179 @@ fn before_after_text(b: &agentmeter_core::before_after::BeforeAfter, style: Styl
     );
     out += &wrap(style, b.notice, "  note       ", "             ", 13);
     out += &compare_body(&b.comparison, style);
+    out
+}
+
+/// US dollars as text, for the cost the tool itself wrote into the log.
+fn usd_text(value: f64) -> String {
+    let cents = (value * 100.0).round() as u64;
+    format!("${}.{:02}", count(cents / 100), cents % 100)
+}
+
+/// Euros as text: thousands separated, cents shown.
+fn eur(value: f64) -> String {
+    if value < 1.0 {
+        return format!("€{value:.4}");
+    }
+    let cents = (value * 100.0).round() as u64;
+    format!("€{}.{:02}", count(cents / 100), cents % 100)
+}
+
+fn budget_text(b: &agentmeter_core::budget::BudgetReport, style: Style) -> String {
+    use agentmeter_core::budget::BudgetKind;
+    let mut out = heading(style, "BUDGET");
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<14}"), &" ".repeat(16), 16);
+    let state = match b.state {
+        "complete" => "complete".to_owned(),
+        _ => format!(
+            "in progress, {} of {} days",
+            b.coverage.days_elapsed, b.days_in_month
+        ),
+    };
+    out += &row("month", &format!("{} (UTC) · {state}", b.month));
+    out += &row("note", b.notice);
+    // What the user declares: never read from a log or a bill.
+    match &b.declared {
+        Some(d) => {
+            out += &row(
+                "declared",
+                &format!("{} per month. {}", eur(d.monthly_eur), d.meaning),
+            );
+        }
+        None => {
+            out += &row(
+                "declared",
+                "nothing for this source ([budget.<tool>] in agentmeter.toml); no comparison",
+            );
+        }
+    }
+    // The computed value, named for what it is.
+    let e = &b.estimate;
+    let value = match (e.eur, e.lower_bound) {
+        (Some(v), false) => eur(v),
+        (Some(v), true) => format!("at least {}", eur(v)),
+        (None, _) => "unknown (no price for any of the usage)".to_owned(),
+    };
+    let name = if e.kind == "api_reconstructed" {
+        "reconstructed API price"
+    } else {
+        "list-price equivalent"
+    };
+    out += &row("computed", &format!("{name}: {value}"));
+    out += &row("means", e.meaning);
+    if let Some(a) = &b.against_declared {
+        let of = match b.declared.as_ref().map(|d| d.kind) {
+            Some(BudgetKind::Plan) => "of the price",
+            _ => "of the budget",
+        };
+        let pct = |v: Option<f64>, bound: bool| {
+            v.map_or("unknown".to_owned(), |v| {
+                format!("{}{v:.0} %", if bound { "at least " } else { "" })
+            })
+        };
+        let mut text = if a.estimate_pct.is_some() {
+            format!(
+                "estimate {} {of}",
+                pct(a.estimate_pct, b.estimate.lower_bound)
+            )
+        } else {
+            "estimate unknown, nothing could be priced".to_owned()
+        };
+        if b.projection.available {
+            text += &format!(
+                "; projected {}",
+                pct(a.projection_pct, b.estimate.lower_bound)
+            );
+        }
+        out += &row("against", &text);
+    }
+    out += &row(
+        "rate",
+        &format!(
+            "{} · {} tokens per day (average over the days passed)",
+            b.rate
+                .eur_per_day
+                .map_or("euros unknown".to_owned(), |v| format!(
+                    "{} per day",
+                    eur(v)
+                )),
+            tokens(b.rate.tokens_per_day as u64)
+        ),
+    );
+    let p = &b.projection;
+    out += &row(
+        "projection",
+        &if p.available {
+            format!(
+                "{} · {} tokens by the end of the month. {}",
+                p.eur.map_or("euros unknown".to_owned(), eur),
+                tokens(p.tokens.unwrap_or(0)),
+                p.basis
+            )
+        } else {
+            format!("none: {}", p.reason.as_deref().unwrap_or("not available"))
+        },
+    );
+    out += &row(
+        "prices",
+        &format!(
+            "table as of {} ({} days old) · source: {}{}",
+            b.prices.as_of,
+            b.prices.age_days,
+            b.prices.source,
+            if b.prices.stale {
+                format!(
+                    " · CHECK: a price is more than {} days old or dated in the future",
+                    b.prices.stale_after_days
+                )
+            } else {
+                String::new()
+            }
+        ),
+    );
+    let c = &b.coverage;
+    out += &row(
+        "data",
+        &format!(
+            "{} of {} days with data ({} from logs, {} from the daily file), {} without; \
+             a day without data may be a pause or deleted logs",
+            c.days_with_data,
+            c.days_elapsed,
+            c.days_from_logs,
+            c.days_from_daily_file,
+            c.days_without_data
+        ),
+    );
+    if let Some(problem) = &c.daily_file_problem {
+        out += &row("daily file", &format!("not used: {problem}"));
+    }
+    for m in &b.models {
+        let name = clip(&m.model, 28);
+        let priced = match (&m.price, m.eur) {
+            (Some(p), Some(v)) => format!("{} · prices as of {} ({})", eur(v), p.as_of, p.source),
+            _ => "no price in your table".to_owned(),
+        };
+        out += &wrap(
+            style,
+            &format!(
+                "{} requests · {} tokens · {priced}",
+                count(m.tokens.requests),
+                tokens(m.total_tokens)
+            ),
+            &format!("    {name:<28} "),
+            &" ".repeat(34),
+            33,
+        );
+    }
+    for u in b
+        .estimate
+        .unpriced
+        .iter()
+        .filter(|u| u.reason != "no price")
+    {
+        out += &row("unpriced", &format!("{}: {}", u.model, u.reason));
+    }
     out
 }
 
@@ -603,6 +780,28 @@ fn subagents_text(
         "             ",
         13,
     );
+    if let Some(types) = &r.by_type {
+        out += &style.dim("  by agent type, as the log names it\n");
+        for row in types.iter().take(TABLE_ROWS) {
+            out += &wrap(
+                style,
+                &format!(
+                    "{} · {} agents · {}{}",
+                    style.bold(&clip(&row.agent_type, 24)),
+                    count(row.agents),
+                    usage_line(&row.usage),
+                    row.logged_run_ms.map_or(String::new(), |ms| format!(
+                        " · logged run time {} for {} agents",
+                        duration(ms as i64),
+                        count(row.agents_with_logged_run)
+                    ))
+                ),
+                "    ",
+                "      ",
+                4,
+            );
+        }
+    }
     out += "\n";
     for root in r.roots.iter().take(TABLE_ROWS) {
         out += &format!(
@@ -1300,6 +1499,19 @@ fn instructions_text(scan: &InstructionScan, style: Style) -> String {
     out
 }
 
+/// `codex 5 h` or `codex 7 days`: the limit and the length of its window.
+fn window_label(w: &agentmeter_core::limits::RateWindow) -> String {
+    let m = w.window_minutes;
+    let length = if m.is_multiple_of(1440) {
+        format!("{} days", m / 1440)
+    } else if m.is_multiple_of(60) {
+        format!("{} h", m / 60)
+    } else {
+        format!("{m} min")
+    };
+    format!("{} {length}", w.limit)
+}
+
 fn summary_text(s: &Summary, style: Style) -> String {
     let mut out = heading(style, "SUMMARY");
     let sub = if s.requests == 0 {
@@ -1337,6 +1549,14 @@ fn summary_text(s: &Summary, style: Style) -> String {
         style.dim("share read from cache")
     );
     out += &format!("  Output        {}\n", style.bold(&tokens(s.output)));
+    if let Some(t) = &s.thinking {
+        out += &format!(
+            "                of which thinking {} ({}, over {} requests that record it)\n",
+            tokens(t.tokens),
+            pct(t.share_pct),
+            count(t.requests)
+        );
+    }
     let c = &s.compactions;
     if c.total == 0 {
         out += "  Compactions   none\n";
@@ -1357,6 +1577,41 @@ fn summary_text(s: &Summary, style: Style) -> String {
             "                ",
             16,
         );
+    }
+    if !s.rate_limits.is_empty() {
+        out += &heading(style, "RATE LIMITS");
+        out += &style
+            .dim("  as the provider reports them: share of each limit window used, not tokens\n");
+        for w in &s.rate_limits {
+            let windows = match (w.windows_seen, w.windows_at_90, w.windows_full) {
+                (Some(seen), Some(high), Some(full)) => format!(
+                    " · {} windows: {} reached 90 %, {} reached 100 %",
+                    count(seen),
+                    count(high),
+                    count(full)
+                ),
+                _ => String::new(),
+            };
+            let reached = if w.reached.is_empty() {
+                String::new()
+            } else {
+                format!(" · limit reached: {}", list(&w.reached))
+            };
+            out += &wrap(
+                style,
+                &format!(
+                    "{}: peak {:.0} % ({}) · latest {:.0} % ({}){windows}{reached}",
+                    window_label(w),
+                    w.peak_percent,
+                    &w.peak_at[..10],
+                    w.latest_percent,
+                    &w.latest_at[..10],
+                ),
+                "  ",
+                "    ",
+                2,
+            );
+        }
     }
     if !s.days.is_empty() {
         let max = s.days.iter().map(|d| d.input).max().unwrap_or(0);
@@ -2111,6 +2366,57 @@ fn read_text(report: &Report, style: Style) -> String {
             count(stats.replays_dropped)
         ));
     }
+    if !stats.cache_miss_reasons.is_empty() {
+        info.push(format!(
+            "cache misses with a reason in the log (its own label): {}",
+            list(&stats.cache_miss_reasons)
+        ));
+    }
+    if !stats.request_speeds.is_empty() || !stats.request_inference_geos.is_empty() {
+        let mut parts = Vec::new();
+        if !stats.request_speeds.is_empty() {
+            parts.push(format!("speed {}", list(&stats.request_speeds)));
+        }
+        if !stats.request_inference_geos.is_empty() {
+            parts.push(format!(
+                "inference geo {}",
+                list(&stats.request_inference_geos)
+            ));
+        }
+        info.push(format!(
+            "requests by the log's own labels: {}; counted only, no price depends on them yet",
+            parts.join(", ")
+        ));
+    }
+    if stats.web_search_requests > 0 {
+        info.push(format!(
+            "{} web searches in the log; counted only, not priced",
+            count(stats.web_search_requests)
+        ));
+    }
+    if let Some(cost) = &stats.tool_estimated_cost {
+        let by_model = cost
+            .by_model
+            .iter()
+            .map(|(model, usd)| format!("{model} {}", usd_text(*usd)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unknown = if stats.cost_state_sessions_unknown_model_cost > 0 {
+            format!(
+                "; sessions with a model the tool has no price for: {}",
+                count(stats.cost_state_sessions_unknown_model_cost)
+            )
+        } else {
+            String::new()
+        };
+        info.push(format!(
+            "cost-state: {} entries in {} sessions; {} {} (last state per session, the tool's own list-price estimate, not a bill and not an agentmeter figure; shown apart from every cost agentmeter calculates): {by_model}{unknown}",
+            count(stats.cost_state_entries),
+            count(stats.cost_state_sessions),
+            cost.label,
+            usd_text(cost.usd),
+        ));
+    }
     if !stats.unknown_types.is_empty() {
         notes.push(format!(
             "unknown entry types: {}",
@@ -2483,6 +2789,9 @@ fn json_source(report: &Report) -> Value {
     }
     if let Some(v) = report.retention {
         put("retention", json!(v));
+    }
+    if let Some(v) = report.budget {
+        put("budget", json!(v));
     }
     if let Some(v) = report.ai_report {
         put("ai_report", json!(v));

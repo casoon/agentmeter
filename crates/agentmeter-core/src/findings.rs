@@ -42,10 +42,23 @@ const CACHE_TTL_SHORT_MS: i64 = 5 * MINUTE_MS;
 /// Longest cache lifetime; a gap above it has expired every cache.
 /// Source: same, extended lifetime 1 hour.
 const CACHE_TTL_LONG_MS: i64 = HOUR_MS;
-/// Prices relative to uncached input: cache read, write with 5 min and with 1 h lifetime.
-/// Source: Anthropic prompt caching pricing (read 0.1×, write 1.25× / 2×), the same for every
-/// current model. Used only for the conditional 1 h estimate of `cache-rebuild`.
-const PRICE_CACHE_READ: f64 = 0.1;
+/// Prices relative to uncached input: write with 5 min and with 1 h lifetime.
+/// Source: Anthropic pricing page (write 1.25× / 2×), the same for every current model. Used
+/// only for the conditional 1 h estimate of `cache-rebuild`. The read price differs by model,
+/// see `cache_read_price`.
+/// Cache read price relative to uncached input, by model family. Source: Anthropic pricing page
+/// (retrieved 2026-12-14): 0.05× for Opus 5.5 and Sonnet 5.5, 0.025× for Fable and Mythos, 0.1×
+/// otherwise (the earlier list ratio, also the fallback for models not named here).
+fn cache_read_price(model: &str) -> f64 {
+    let model = model.to_ascii_lowercase();
+    if model.contains("fable") || model.contains("mythos") {
+        0.025
+    } else if model.contains("opus-5-5") || model.contains("sonnet-5-5") {
+        0.05
+    } else {
+        0.1
+    }
+}
 const PRICE_WRITE_5M: f64 = 1.25;
 const PRICE_WRITE_1H: f64 = 2.0;
 /// Unexpected rebuilds from which the rule is a notice instead of info. Uncalibrated assumption.
@@ -562,6 +575,17 @@ fn baseline_with_probe(
     (conclusion(kind, text), parts)
 }
 
+/// `reason n, reason n`, the most frequent first.
+fn reason_list(reasons: &BTreeMap<String, u64>) -> String {
+    let mut sorted: Vec<(&String, &u64)> = reasons.iter().collect();
+    sorted.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), (*name).clone()));
+    sorted
+        .iter()
+        .map(|(name, n)| format!("{name} {}", count(**n)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A large cache write after a pause is an observation. The lifetime of the cache that was
 /// written *now* says nothing about the one that was lost, so the cause comes only from earlier
 /// writes in the same file and from the length of the pause.
@@ -606,6 +630,12 @@ fn cache_rebuild(
         /// lifetime.
         avoidable_5m: u64,
         avoidable_1h: u64,
+        /// The same writes, priced as cache reads of their model (input-token equivalents).
+        avoidable_read_cost: f64,
+        /// Reasons the log names for the missed cache of a rebuild, over all rebuilds, and over
+        /// those whose cause the rules above leave unknown.
+        logged: BTreeMap<String, u64>,
+        logged_unknown: BTreeMap<String, u64>,
     }
     let mut t = Tally::default();
     let mut events: Vec<&Request> = Vec::new();
@@ -626,6 +656,13 @@ fn cache_rebuild(
             }
             t.rebuilds += 1;
             t.rewritten += cur.cache_write();
+            let logged = dataset
+                .cache_misses
+                .get(&cur.message_id)
+                .map(|m| m.reason.clone());
+            if let Some(reason) = &logged {
+                *t.logged.entry(reason.clone()).or_default() += 1;
+            }
             let expected = prev.model != cur.model
                 || compacted.get(cur.session.as_str()).is_some_and(|times| {
                     times.iter().any(|c| *c > prev.time_ms && *c <= cur.time_ms)
@@ -649,10 +686,15 @@ fn cache_rebuild(
                 } else {
                     t.avoidable_5m += cur.cache_write_5m;
                     t.avoidable_1h += cur.cache_write_1h;
+                    t.avoidable_read_cost += (cur.cache_write_5m + cur.cache_write_1h) as f64
+                        * cache_read_price(&cur.model);
                 }
             } else {
                 t.unknown += 1;
                 t.unknown_tokens += cur.cache_write();
+                if let Some(reason) = logged {
+                    *t.logged_unknown.entry(reason).or_default() += 1;
+                }
             }
         }
     }
@@ -729,15 +771,15 @@ fn cache_rebuild(
         .iter()
         .map(|r| {
             r.fresh as f64
-                + r.cache_read as f64 * PRICE_CACHE_READ
+                + r.cache_read as f64 * cache_read_price(&r.model)
                 + r.cache_write_5m as f64 * PRICE_WRITE_5M
                 + r.cache_write_1h as f64 * PRICE_WRITE_1H
         })
         .sum();
     // Only where the log splits writes by lifetime can the two lifetimes be compared.
     let estimate = (dataset.stats.requests_with_ttl_split > 0 && main_5m > 0).then(|| {
-        let saved = t.avoidable_5m as f64 * (PRICE_WRITE_5M - PRICE_CACHE_READ)
-            + t.avoidable_1h as f64 * (PRICE_WRITE_1H - PRICE_CACHE_READ);
+        let saved = t.avoidable_5m as f64 * PRICE_WRITE_5M + t.avoidable_1h as f64 * PRICE_WRITE_1H
+            - t.avoidable_read_cost;
         let extra = main_5m_written.saturating_sub(t.avoidable_5m) as f64
             * (PRICE_WRITE_1H - PRICE_WRITE_5M);
         (saved, extra)
@@ -798,6 +840,16 @@ fn cache_rebuild(
             tokens(t.unknown_tokens)
         ));
     }
+    // Some of the unknown ones carry the reason the log itself gives for the missed cache.
+    let named: u64 = t.logged_unknown.values().sum();
+    if named > 0 {
+        sentences.push(format!(
+            "for {} of the {} unknown-cause rebuilds the log names a reason ({}), the log's own labels, not interpreted",
+            count(named),
+            count(t.unknown),
+            reason_list(&t.logged_unknown)
+        ));
+    }
     if t.expired > 0 {
         sentences.push(format!(
             "{} of {} unexpected rebuilds ({}) follow pauses over 1 h, which no cache lifetime covers{}",
@@ -831,6 +883,8 @@ fn cache_rebuild(
         ("written_5m_tokens", json!(main_5m_written + sub_5m_written)),
         ("written_1h_tokens", json!(main_1h_written + sub_1h_written)),
         ("main_written_1h_pct", json!(round1(main_share_1h))),
+        ("logged_reasons", json!(t.logged)),
+        ("logged_reasons_unknown_cause", json!(t.logged_unknown)),
     ]);
     if let Some((saved, extra)) = estimate {
         values.insert(
@@ -1281,6 +1335,15 @@ fn long_session(dataset: &Dataset, window: &[&Request]) -> Outcome {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cache_read_price_follows_the_model_family() {
+        assert_eq!(cache_read_price("claude-sonnet-5-5"), 0.05);
+        assert_eq!(cache_read_price("claude-opus-5-5"), 0.05);
+        assert_eq!(cache_read_price("claude-fable-5-2"), 0.025);
+        assert_eq!(cache_read_price("claude-haiku-5-5"), 0.1);
+        assert_eq!(cache_read_price("unknown"), 0.1);
+    }
+
     fn req(
         session: &str,
         source: usize,
@@ -1303,6 +1366,10 @@ mod tests {
             cache_write_1h: write_1h,
             output: 1,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
     }
 
@@ -1426,6 +1493,33 @@ mod tests {
                 .unwrap()
                 .values["cause_gap_over_1h"],
             1
+        );
+    }
+
+    #[test]
+    fn a_reason_the_log_names_is_listed_without_changing_the_cause() {
+        use crate::model::CacheMiss;
+        let mut d = dataset(
+            vec![req("a", 0, 0, 10, 0, 0), req("a", 0, 10, 0, 150_000, 0)],
+            vec![],
+        );
+        d.requests[1].message_id = "m2".into();
+        d.cache_misses.insert(
+            "m2".into(),
+            CacheMiss {
+                reason: "tools_changed".into(),
+                missed_tokens: Some(1),
+            },
+        );
+        let e = evaluate(&d, None, None);
+        let f = find(&e, "cache-rebuild").unwrap();
+        assert_eq!(f.values["cause_unknown"], 1, "the classification stays");
+        assert_eq!(f.values["logged_reasons"]["tools_changed"], 1);
+        assert_eq!(f.values["logged_reasons_unknown_cause"]["tools_changed"], 1);
+        assert!(
+            f.conclusion
+                .text
+                .contains("names a reason (tools_changed 1)")
         );
     }
 

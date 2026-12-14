@@ -12,17 +12,21 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `$AGENTMETER_DATA_DIR/captures`, else `$XDG_DATA_HOME/agentmeter/captures`, else
-/// `~/.local/share/agentmeter/captures`.
-pub fn dir() -> Option<PathBuf> {
+/// `$AGENTMETER_DATA_DIR`, else `$XDG_DATA_HOME/agentmeter`, else `~/.local/share/agentmeter`.
+pub fn data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     if let Some(d) = var("AGENTMETER_DATA_DIR") {
-        return Some(PathBuf::from(d).join("captures"));
+        return Some(PathBuf::from(d));
     }
     if let Some(d) = var("XDG_DATA_HOME") {
-        return Some(PathBuf::from(d).join("agentmeter/captures"));
+        return Some(PathBuf::from(d).join("agentmeter"));
     }
-    var("HOME").map(|h| PathBuf::from(h).join(".local/share/agentmeter/captures"))
+    var("HOME").map(|h| PathBuf::from(h).join(".local/share/agentmeter"))
+}
+
+/// The captures live in `captures` of the data directory.
+pub fn dir() -> Option<PathBuf> {
+    data_dir().map(|d| d.join("captures"))
 }
 
 fn style() -> Style {

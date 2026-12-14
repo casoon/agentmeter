@@ -124,6 +124,8 @@ agentmeter --subagents         # direct vs delegated usage, overlapping runs, sh
 agentmeter --compaction-causes  # compactions by project, model, session; hints at the lever (see below)
 agentmeter --compaction-settings # also compare today's autoCompactWindow with them (reads settings files)
 agentmeter --retention         # also read cleanupPeriodDays and compare it with the oldest request (see below)
+agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
+agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --tool-calls        # also read tool calls: repeated reads/failures, large outputs (see below)
 agentmeter --instructions .  # the instruction files that apply to a directory (see below)
 agentmeter --skills            # skills called and not observed, with their share of the skill list (see below)
@@ -189,10 +191,14 @@ unknown. A change is shown, not explained, and less or more input is not better 
 Splits the usage of each session into its own requests and those of the agents it delegated to
 (fresh, cached and written input and the model mix, apart), including chains of agents. An agent
 is assigned only where the log names its parent: Claude Code by the session folder of the agent's
-log, Codex by the spawn record, the fork id or the parent history copied into the rollout (the
+log or, for an agent another agent started, by the parent agent its meta file names; Codex by the spawn record, the fork id or the parent history copied into the rollout (the
 weakest, marked as such). Project name and closeness in time never link; an agent without a named
 parent is listed apart and added to no session. The parts add up to the requests and input of the
 summary, and the input "with agents" is derived, never added again.
+
+Where Claude Code's meta file beside an agent's log names its type (`Explore`, `general-purpose`,
+a custom agent), the report groups the agents by it with their usage; that file's description is
+not read.
 
 It also lists pairs of streams that were active at once, told apart as delegation, agents of one
 session, or time only (two independent chats). A run is a stretch of requests less than an hour
@@ -241,6 +247,22 @@ documented in 2026-11, no version stated) from the same settings files as `--com
 and compares it with the age of the oldest request. Close to the retention, the report says
 earlier logs may have been deleted, with measured age, retention and certainty: a hint, not proof.
 Codex has no such setting (not measurable). Without the flag no settings file is read.
+
+## Budget: `--budget`, `--save-daily`
+
+`--budget` prices the current month (UTC; `--month 2026-10` for another) with the price table in
+your `agentmeter.toml` and shows an estimate, the average rate per day and a projection to the end
+of the month. There is no network and no bundled price list: the table, where its prices come from
+and from when are yours, and a price older than 90 days is flagged. Three things stay apart: what
+you declare (your subscription price or API budget), the estimate (a reconstructed API price with an
+API budget, otherwise a list-price equivalent) and what is not available locally (a subscription's
+quota, an invoice). A model without a price is never counted as 0: the figure becomes "at least" or
+unknown. The file format is in [docs/reference/budget.md](docs/reference/budget.md).
+
+Claude Code deletes old transcripts, which would shrink a month that began before that.
+`--save-daily` writes the token counts per UTC day and model (numbers only: no project, session or
+text) to `<data dir>/daily/<tool>.json`, merged per day; only it writes, `--budget` reads and says
+how many days came from the file.
 
 ## Before and after a change: `--changed-on <date>`
 
@@ -354,13 +376,18 @@ data, never as instructions. It calls no model and changes nothing; the size is 
 Read-only, no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
 (`claude`, see above). The log files contain prompt and tool text, so they are
 read in full, but agentmeter extracts only usage metadata (token counts, timestamps, model,
-session and project ids, compaction events). Prompt and tool text is not analysed, stored or
+session and project ids, compaction events, the thinking tokens of a response, the reason the log
+gives for a cache miss, the speed, inference region and web-search count of a response, the
+tool's own cost estimate (`cost-state`, shown apart from any figure agentmeter calculates), and
+the rate-limit readings Codex logs). An agent's `.meta.json` is opened for
+its type, depth and parent only. Prompt and tool text is not analysed, stored or
 printed; evidence points to a file and an event id, never to text. With `--probe` the report also
 shows what `/context` lists: category sizes, paths of memory files and names of MCP servers.
 
 ## Limits
 
-- Subscription quotas are not stored locally, so remaining quota cannot be shown.
+- Subscription quotas are not stored locally, so remaining quota cannot be shown; `--budget` is
+  an estimate from your own price table, not a quota and not a bill.
 - The log formats are not official and change between versions; unknown fields and entries are
   counted and reported, not guessed.
 - Thresholds are uncalibrated. Hints are never errors.

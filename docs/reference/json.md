@@ -43,6 +43,7 @@ list under it names every field of that object. The tests compare these lists wi
 - `instructions` — only with `--instructions <dir>`: the instruction files that apply to that directory for this agent.
 - `skills` — only with `--skills`: installed skills called and not observed in the period, with the size of their entries in the session-start skill list.
 - `retention` — only with `--retention`: how long the agent keeps transcripts (Claude Code `cleanupPeriodDays`) and whether the oldest request is close to it.
+- `budget` — only with `--budget`: the month's usage priced with your own price table, as an estimate (below).
 - `ai_report` — only with `--ai-report`: the compact diagnosis report for an AI reader (below).
 
 ### `sources[].data_quality`
@@ -68,6 +69,14 @@ list under it names every field of that object. The tests compare these lists wi
 - `compressed_files_unreadable` — compressed files that could not be decoded.
 - `compressed_files_shadowed` — compressed files skipped because a plain copy exists.
 - `cache_write_measured` — whether the source records cache writes; if not, rules that need them are not measurable.
+- `cache_miss_reasons` — Claude Code: responses whose log names a reason for the missed cache (`diagnostics.cache_miss_reason`), by the log's own label with a count; empty when none does. The labels are not interpreted.
+- `cost_state_entries` — Claude Code: `cost-state` lines read. Their totals are cumulative, so the count says how often the tool wrote its state, not how much it cost.
+- `cost_state_sessions` — Claude Code: sessions with at least one `cost-state` line.
+- `cost_state_sessions_unknown_model_cost` — Claude Code: sessions whose `cost-state` says the tool has no price for a model (`hasUnknownModelCost`); its estimate is then incomplete.
+- `tool_estimated_cost` — Claude Code: the cost the tool itself wrote into the log, from the last `cost-state` of each session, or `null` when there is none. `label` is always `estimated by the tool`, `usd` the sum and `by_model` the same by the log's model name. The tool computes it locally at list price: an estimate, not a bill, never added to a figure agentmeter calculates.
+- `request_speeds` — Claude Code: requests by `usage.speed` as the log writes it (`standard`, ...), with a count; requests without the field are not counted. Counted only; no price depends on it.
+- `request_inference_geos` — Claude Code: requests by `usage.inference_geo` as the log writes it (`global`, `not_available`, ...), with a count. Counted only.
+- `web_search_requests` — Claude Code: web searches over all requests (`usage.server_tool_use.web_search_requests`). Counted only, not priced.
 - `usage_delta_mismatches` — Codex: events whose change of the running total differs from the event's own value.
 - `placeholder_version_entries` — entries with the placeholder version `0.0.0`.
 - `first_version` — lowest agent version seen, or `null`.
@@ -98,6 +107,8 @@ after the last request are not part of it. `--check data-quality` does not look 
 - `cache_write_5m` — cache writes with the 5-minute lifetime (Codex: all writes, its lifetime is not logged).
 - `cache_write_1h` — cache writes with the 1-hour lifetime.
 - `output` — output tokens (Codex: including reasoning).
+- `thinking` — the part of the output spent thinking, over the requests whose log records it (Claude Code `thinking_tokens`, Codex `reasoning_output_tokens`); `null` when none does.
+- `rate_limits` — the provider's rate-limit readings in the period (Codex), one entry per limit and window length; empty when the log has none.
 - `cache_read_pct` — `cache_read` as a share of `input`.
 - `compactions` — compactions in the period.
 - `days` — one entry per UTC day.
@@ -112,6 +123,31 @@ after the last request are not part of it. `--check data-quality` does not look 
 - `avg_tokens_before` — average context before a compaction.
 - `min_tokens_before` — smallest context before a compaction.
 - `max_tokens_before` — largest context before a compaction.
+
+### `sources[].summary.thinking`
+
+- `tokens` — thinking tokens of the requests that record them.
+- `output` — the output of those requests; the share is taken over these only, requests without the field are left out of both.
+- `requests` — requests that record their thinking.
+- `share_pct` — `tokens` as a share of `output`.
+
+### `sources[].summary.rate_limits[]`
+
+How much of each limit window the provider says is used, as the log reports it (Codex
+`token_count` events). A share of the plan's limit, not a token count; never added to the usage.
+Readings that repeat the previous one of their file are kept once.
+
+- `limit` — the limit as the log names it (`codex`, `premium`, ...).
+- `window_minutes` — length of the window (`300` is 5 hours, `10080` is 7 days).
+- `readings` — readings in the period.
+- `windows_seen` — windows the readings fall into, told apart by the reset time the log gives; `null` when no reading has one.
+- `windows_at_90` — of those, windows whose highest reading was 90 % or more; `null` as above. The 90 % mark is uncalibrated.
+- `windows_full` — windows whose highest reading was 100 %; `null` as above.
+- `peak_percent` — the highest reading.
+- `peak_at` — when it was read.
+- `latest_percent` — the last reading in the period.
+- `latest_at` — when it was read.
+- `reached` — readings that say the limit was reached, by the log's own label with a count.
 
 ### `sources[].summary.days[]`
 
@@ -339,7 +375,7 @@ proof of a cause.
 
 Opt-in with `--subagents`. Requests are split into the direct ones of main sessions and those of
 delegated agents. An agent belongs to a session only where the log names its parent (Claude Code:
-the session folder of the agent's log; Codex: the spawn record, the fork id, or the parent
+the session folder of the agent's log, or the parent agent its meta file names; Codex: the spawn record, the fork id, or the parent
 history copied into the rollout); a project name or closeness in time never makes a delegation,
 and an agent without a named parent stays unassigned. Replays of parent messages and duplicate
 usage events are dropped as in the summary. With `--tool-calls` the file accesses of the streams
@@ -352,6 +388,7 @@ and `notes` says so.
 - `totals` — the requests of the period counted once, split three ways.
 - `roots` — the sessions that delegated, with input per direct and delegated use, busiest first.
 - `unassigned` — agents without a usable parent chain, with the fields of `roots[].children`.
+- `by_type` — agents grouped by the type the log names, largest input first; `null` when no agent log names one.
 - `overlaps` — pairs of streams whose runs overlap in time, at most 20, those with the most shared files first.
 - `counterexamples` — what looks like the pattern but is not one, with numbers.
 - `notes` — limits of the view.
@@ -409,7 +446,7 @@ the same period. Inclusive sums (`roots[].inclusive_input`) are derived and neve
 ### `sources[].subagents.roots[].direct`
 
 The same fields describe `delegated`, `totals.direct`, `totals.delegated`, `totals.unassigned` and
-`children[].usage`.
+`children[].usage` and `by_type[].usage`.
 
 - `requests` — requests.
 - `input` — `fresh + cache_read + cache_write`.
@@ -423,8 +460,10 @@ The same fields describe `delegated`, `totals.direct`, `totals.delegated`, `tota
 
 - `agent` — the agent's id as the log gives it; `null` when the stream has no agent log of its own.
 - `parent` — the session or agent the log names as parent; `null` when it names none.
-- `parent_basis` — where the log names it: `session_folder` (Claude Code), `spawn_record`, `fork_record` or `copied_history` (Codex; the weakest, taken from parent history copied into the rollout); `null` with the parent.
+- `parent_basis` — where the log names it: `session_folder` or `agent_meta` (Claude Code; the meta file names the parent agent, used only where that agent's log was read), `spawn_record`, `fork_record` or `copied_history` (Codex; the weakest, taken from parent history copied into the rollout); `null` with the parent.
 - `depth` — steps from the root session along named parents, 1 for a direct child; `null` when the chain does not reach a session.
+- `agent_type` — the kind of agent as the log names it (Claude Code: `agentType` of the agent's meta file, e.g. `Explore` or a custom agent's name); `null` when the log has none and for Codex.
+- `spawn_depth` — the depth the log itself records for the agent (`spawnDepth`); `null` when absent.
 - `project` — project name.
 - `file` — the agent's log file, the evidence.
 - `first` — its first request.
@@ -432,6 +471,14 @@ The same fields describe `delegated`, `totals.direct`, `totals.delegated`, `tota
 - `logged_runs` — finished runs of the agent in the period whose duration the log records (Claude Code); `0` for Codex and where none is recorded.
 - `logged_run_ms` — those durations added up: the wall time of each run from start to end as Claude Code logs it, waiting included. Recorded with the result of an agent that ran in the foreground, and for a background agent with the notice of its end, which names the agent only in its text (read with `--tool-calls`). `null` when no run is recorded: unknown, not zero.
 - `usage` — its usage, with the fields of `roots[].direct`.
+
+### `sources[].subagents.by_type[]`
+
+- `agent_type` — the type as the log names it; agents without one are listed as `unknown`.
+- `agents` — agents of this type with requests in the period.
+- `agents_with_logged_run` — of those, agents with a logged run time.
+- `logged_run_ms` — their logged run times added up (waiting included; agents can run at once); `null` when none has one.
+- `usage` — their usage, with the fields of `roots[].direct`.
 
 ### `sources[].subagents.overlaps[]`
 
@@ -778,6 +825,121 @@ CLI has no setting that deletes session files by age (checked 2026-11: `history.
 - `certainty` — `medium` when every settings file could be read and every project's directory was found, otherwise `low`; never higher, since logs also start for other reasons (first use of the tool, another machine).
 - `text` — the hint in words.
 
+### `sources[].budget`
+
+Only with `--budget`; see [Budget](../budget/) for the table and the rules. Three things stay apart
+here and are never added: `declared` (what you state in `agentmeter.toml`), `estimate` (the tokens
+in the logs priced with your table) and, not present at all, a subscription's quota or an
+invoice, which are not stored locally. Money is in EUR as the table gives it; amounts are rounded
+to 4 decimals. A price that is missing is `null` or makes a figure a lower bound, never 0.
+
+- `month` — the month, `YYYY-MM` (UTC).
+- `state` — `in_progress` or `complete`.
+- `days_in_month` — length of the month in days.
+- `notice` — says that the figures are an estimate.
+- `declared` — your own statement for this source, or `null` when `agentmeter.toml` has no `[budget.<tool>]`.
+- `estimate` — the priced usage.
+- `against_declared` — the estimate as a share of the declared amount, or `null` without `declared`.
+- `tokens` — the month's tokens, all models, from the days that have data.
+- `total_tokens` — fresh input, cache reads and writes and output together.
+- `rate` — average per day over the days passed.
+- `projection` — to the end of the month.
+- `prices` — the table the figures come from.
+- `coverage` — which days the figures rest on.
+- `models` — per model, the most tokens first.
+
+### `sources[].budget.declared`
+
+- `kind` — `plan` (a subscription: what you pay) or `api` (an API budget: a limit you set).
+- `monthly_eur` — the amount per month as you wrote it.
+- `meaning` — what the amount is, in words.
+
+### `sources[].budget.estimate`
+
+- `kind` — `api_reconstructed` when the declared amount is an API budget, otherwise `list_price_equivalent` (also without `declared`).
+- `meaning` — what the figure is and is not, in words.
+- `currency` — `EUR`.
+- `eur` — the priced part of the usage; `null` when nothing could be priced.
+- `lower_bound` — `true` when some usage has no price, so `eur` is at least this much.
+- `unpriced` — the usage that could not be priced fully.
+
+### `sources[].budget.estimate.unpriced[]`
+
+- `model` — the model, `(no model name)` where the log has none.
+- `requests` — its requests in the month.
+- `reason` — `no price` (no table entry matches) or `no price for` and the token kinds the entry lacks.
+
+### `sources[].budget.against_declared`
+
+- `estimate_pct` — `estimate.eur` as a share of `declared.monthly_eur` (of the budget for `api`, of the price for `plan`); `null` when `eur` is.
+- `projection_pct` — the same for `projection.eur`; `null` without a projection.
+
+### `sources[].budget.tokens`
+
+- `requests` — requests.
+- `fresh` — input that was neither read from nor written to the cache.
+- `cache_read` — cache reads.
+- `cache_write_5m` — cache writes with the 5-minute lifetime (all writes for sources that do not say).
+- `cache_write_1h` — cache writes with the 1-hour lifetime.
+- `output` — output, thinking included.
+
+### `sources[].budget.rate`
+
+- `eur_per_day` — `estimate.eur` divided by the days passed; `null` when `eur` is.
+- `tokens_per_day` — `total_tokens` divided by the days passed.
+
+### `sources[].budget.projection`
+
+Only for a month in progress with at least 3 days passed (uncalibrated).
+
+- `available` — whether there is a projection.
+- `reason` — why not, otherwise `null`.
+- `basis` — how it is made: month to date divided by the days passed, times the days of the month.
+- `eur` — projected euros; `null` when none or when `estimate.eur` is. A lower bound where `estimate.lower_bound` is.
+- `tokens` — projected tokens.
+
+### `sources[].budget.prices`
+
+- `as_of` — the date of the table as you wrote it.
+- `source` — where you got the prices, as you wrote it.
+- `age_days` — days between `as_of` and today.
+- `stale_after_days` — `90` (uncalibrated).
+- `stale` — the table, or a price entry used this month, is older than that or dated in the future.
+
+### `sources[].budget.coverage`
+
+- `days_elapsed` — days of the month passed, today included.
+- `days_with_data` — of those, days with requests in the logs or the daily file.
+- `days_from_logs` — days taken from the logs.
+- `days_from_daily_file` — days taken from the daily file (the logs have none, or fewer requests).
+- `days_without_data` — days with data from neither; a pause and deleted logs look the same.
+- `daily_file` — the daily file of this source that was looked at, or `null` when there is none.
+- `daily_file_problem` — why it could not be used, or `null`.
+
+### `sources[].budget.models[]`
+
+- `model` — the model, `(no model name)` where the log has none.
+- `tokens` — as `sources[].budget.tokens`.
+- `total_tokens` — sum of the token kinds.
+- `price` — the table entry used, or `null` when none matches.
+- `eur` — the priced part of this model; `null` without an entry.
+
+### `sources[].budget.models[].price`
+
+- `entry` — the `model` of the entry, which may end in `*`.
+- `as_of` — the date of the entry (its own, else the table's).
+- `source` — the source of the entry (its own, else the table's).
+- `age_days` — days between `as_of` and today.
+
+### `sources[].budget.models[].tokens`
+
+- `requests` — as in `sources[].budget.tokens`.
+- `fresh` — as above.
+- `cache_read` — as above.
+- `cache_write_5m` — as above.
+- `cache_write_1h` — as above.
+- `output` — as above.
+
 ### `sources[].ai_report`
 
 Only with `--ai-report`. Alone, `--ai-report` prints one line: `{"schema_version": 1, "sources":
@@ -944,3 +1106,10 @@ An object with `schema_version` and `capture_comparison`:
 #### `--captures --json`
 
 An object with `schema_version`, `directory`, `captures` (`name`, `label`, `created`, `tool`, `project`, `from`, `to`, `requests`) and `unreadable` (`name` and `reason`).
+
+## `--save-daily --json`
+
+An object with `schema_version` and `daily`, one entry per source: `tool` and `written`. With
+`written` `true` also `file`, `days_added`, `days_updated`, `days_kept` (days where the stored
+version had at least as many requests) and `days_stored`; with `false` a `reason`. The file itself
+is described under [Budget](../budget/).

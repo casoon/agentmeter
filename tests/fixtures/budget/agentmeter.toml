@@ -1,0 +1,26 @@
+# Synthetic table for the tests: made-up models and prices, not a price list.
+[prices]
+as_of = 2026-10-01
+source = "synthetic test table"
+cache_read_factor = 0.1
+cache_write_5m_factor = 1.25
+
+[[prices.model]]
+model = "m"
+input = 3
+output = 15
+
+[[prices.model]]
+model = "m-large"
+input = 15
+output = 75
+cache_write_1h = 30
+source = "synthetic, entry level"
+
+# "m-small" and "m-code" have no entry on purpose.
+
+[budget.claude]
+monthly_api_eur = 100
+
+[budget.codex]
+monthly_plan_eur = 20

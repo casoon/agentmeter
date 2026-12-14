@@ -37,6 +37,18 @@ pub struct RawLine<'a> {
     pub tool_use_result: Option<&'a RawValue>,
     #[serde(default, borrow)]
     pub attachment: Option<&'a RawValue>,
+    /// `cost-state` lines: the tool's own cost per model, cumulative over the session.
+    #[serde(rename = "modelUsage", default)]
+    pub model_usage: Option<HashMap<String, RawModelCost>>,
+    #[serde(rename = "hasUnknownModelCost", default)]
+    pub has_unknown_model_cost: Option<bool>,
+}
+
+/// One model's entry of a `cost-state` line; only the cost is read.
+#[derive(Deserialize)]
+pub struct RawModelCost {
+    #[serde(rename = "costUSD", default)]
+    pub cost_usd: Option<f64>,
 }
 
 /// The run figures in the result of a delegated agent that ran in the foreground.
@@ -79,6 +91,35 @@ pub struct RawMessage {
     pub model: Option<String>,
     #[serde(default)]
     pub usage: Option<RawUsage>,
+    #[serde(default)]
+    pub diagnostics: Option<RawDiagnostics>,
+}
+
+/// `diagnostics` of a response; only the reason of a cache miss is read.
+#[derive(Deserialize)]
+pub struct RawDiagnostics {
+    #[serde(default)]
+    pub cache_miss_reason: Option<RawCacheMiss>,
+}
+
+#[derive(Deserialize)]
+pub struct RawCacheMiss {
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub cache_missed_input_tokens: Option<u64>,
+}
+
+/// `<agent>.meta.json` beside an agent's log. Only these three fields are read; the file's
+/// `description` and the rest are skipped unread.
+#[derive(Deserialize)]
+pub struct RawAgentMeta {
+    #[serde(rename = "agentType", default)]
+    pub agent_type: Option<String>,
+    #[serde(rename = "spawnDepth", default)]
+    pub spawn_depth: Option<u64>,
+    #[serde(rename = "parentAgentId", default)]
+    pub parent_agent_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -93,9 +134,23 @@ pub struct RawUsage {
     pub cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     pub cache_creation: Option<RawCacheCreation>,
+    #[serde(default)]
+    pub output_tokens_details: Option<RawOutputDetails>,
+    #[serde(default)]
+    pub speed: Option<String>,
+    #[serde(default)]
+    pub inference_geo: Option<String>,
+    #[serde(default)]
+    pub server_tool_use: Option<RawServerToolUse>,
     /// Every other field, by name only.
     #[serde(flatten)]
     pub rest: HashMap<String, IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+pub struct RawServerToolUse {
+    #[serde(default)]
+    pub web_search_requests: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +159,12 @@ pub struct RawCacheCreation {
     pub five_minutes: Option<u64>,
     #[serde(rename = "ephemeral_1h_input_tokens", default)]
     pub one_hour: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct RawOutputDetails {
+    #[serde(default)]
+    pub thinking_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]

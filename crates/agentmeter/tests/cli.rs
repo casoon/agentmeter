@@ -19,6 +19,8 @@ fn run_both(claude: &str, codex: &str, args: &[&str]) -> Output {
         .env("CODEX_HOME", fixtures().join(codex))
         // `--probe` never starts the real claude in a test.
         .env("AGENTMETER_CLAUDE", fixtures().join("probe/claude"))
+        // A daily file of the real home is never read by a test.
+        .env("AGENTMETER_DATA_DIR", fixtures().join("no-data-dir"))
         .env_remove("NO_COLOR")
         .output()
         .unwrap()
@@ -257,15 +259,25 @@ fn object_at<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_js
     if path == "root" {
         return Some(root);
     }
-    let mut value = root;
-    for part in path.split('.') {
-        let (name, array) = part.strip_suffix("[]").map_or((part, false), |n| (n, true));
-        value = &value[name];
-        if array {
-            value = value.as_array()?.first()?;
-        }
+    let parts: Vec<&str> = path.split('.').collect();
+    descend(root, &parts)
+}
+
+/// Follows `parts`; at an array the first element that has the rest of the path is taken, so a
+/// source without the section (the other tool, `null`) does not hide it.
+fn descend<'a>(value: &'a serde_json::Value, parts: &[&str]) -> Option<&'a serde_json::Value> {
+    let Some((part, rest)) = parts.split_first() else {
+        return (!value.is_null()).then_some(value);
+    };
+    let (name, array) = part
+        .strip_suffix("[]")
+        .map_or((*part, false), |n| (n, true));
+    let next = &value[name];
+    if array {
+        next.as_array()?.iter().find_map(|e| descend(e, rest))
+    } else {
+        descend(next, rest)
     }
-    Some(value)
 }
 
 #[test]
@@ -288,6 +300,11 @@ fn documented_json_fields_equal_the_real_ones() {
             "--skills",
             "--compaction-settings",
             "--retention",
+            "--budget",
+            "--month",
+            "2026-10",
+            "--config",
+            fixtures().join("budget/agentmeter.toml").to_str().unwrap(),
             "--ai-report",
             "--changed-on",
             "2026-10-01",
@@ -301,7 +318,7 @@ fn documented_json_fields_equal_the_real_ones() {
     assert_eq!(v["schema_version"], 1);
     let documented = documented_fields();
     assert!(
-        documented.len() == 71,
+        documented.len() == 87,
         "the doc lists the objects: {documented:?}"
     );
     for (path, fields) in &documented {
@@ -2235,4 +2252,218 @@ fn renderreport_prints_a_request_with_the_sections_of_json() {
     for wanted in ["section", "metric-strip", "audit-table", "key-value-list"] {
         assert!(types.contains(&wanted), "{wanted} in {types:?}");
     }
+}
+
+fn budget_args<'a>(month: &'a str, config: &'a str) -> Vec<&'a str> {
+    vec!["--budget", "--month", month, "--config", config, "--json"]
+}
+
+#[test]
+fn budget_keeps_declared_estimate_and_missing_prices_apart() {
+    let config = fixtures().join("budget/agentmeter.toml");
+    let config = config.to_str().unwrap();
+    let v = json("epoch-current", &budget_args("2026-10", config));
+    let b = &v["budget"];
+    assert_eq!(b["state"], "complete");
+    // An API budget makes the figure a reconstructed API price, not a list-price equivalent.
+    assert_eq!(b["declared"]["kind"], "api");
+    assert_eq!(b["declared"]["monthly_eur"], 100.0);
+    assert_eq!(b["estimate"]["kind"], "api_reconstructed");
+    // m-large: 7 in, 230 out, 20k read (0.1 x input), 120k 5m write (1.25 x input), 20.5k 1h
+    // write (entry price): 2.912355 EUR; m-small has no price and is not counted as 0.
+    assert_eq!(b["estimate"]["eur"], 2.9124);
+    assert_eq!(b["estimate"]["lower_bound"], true);
+    assert_eq!(b["estimate"]["unpriced"][0]["model"], "m-small");
+    let small = b["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "m-small")
+        .unwrap();
+    assert!(small["eur"].is_null() && small["price"].is_null());
+    let large = b["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "m-large")
+        .unwrap();
+    assert_eq!(large["price"]["source"], "synthetic, entry level");
+    assert_eq!(large["price"]["as_of"], "2026-10-01");
+    assert_eq!(b["against_declared"]["estimate_pct"], 2.9124);
+    assert_eq!(b["projection"]["available"], false);
+    assert_eq!(b["coverage"]["days_from_logs"], 1);
+    assert_eq!(b["coverage"]["days_from_daily_file"], 0);
+    let text = String::from_utf8(
+        run(
+            "epoch-current",
+            &["--budget", "--month", "2026-10", "--config", config],
+        )
+        .stdout,
+    )
+    .unwrap();
+    for part in [
+        "budget",
+        "declared",
+        "reconstructed api price: at least",
+        "no price in your table",
+        "not a bill and not a quota",
+    ] {
+        assert!(text.to_lowercase().contains(part), "{part} in {text}");
+    }
+    // A subscription is a plan: its figure is a list-price equivalent, and nothing priced is unknown.
+    let output = run_both(
+        "does-not-exist",
+        "codex-cache-write",
+        &[&["--tool", "codex"][..], &budget_args("2026-08", config)].concat(),
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let b = &v["sources"][0]["budget"];
+    assert_eq!(b["declared"]["kind"], "plan");
+    assert_eq!(b["estimate"]["kind"], "list_price_equivalent");
+    assert!(b["estimate"]["eur"].is_null() && b["rate"]["eur_per_day"].is_null());
+    assert!(b["against_declared"]["estimate_pct"].is_null());
+}
+
+#[test]
+fn budget_needs_a_valid_table_and_says_what_is_wrong() {
+    let dir = std::env::temp_dir().join(format!("agentmeter-cli-budget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let fails = |config: &std::path::Path, part: &str| {
+        let out = run(
+            "epoch-current",
+            &["--budget", "--config", config.to_str().unwrap()],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains(part), "{part} in {err}");
+    };
+    fails(&dir.join("missing.toml"), "could not read");
+    fails(
+        &write("no-date.toml", "[prices]\nsource = \"x\"\n"),
+        "`as_of` is required",
+    );
+    fails(
+        &write(
+            "typo.toml",
+            "[prices]\nas_of = 2026-10-01\nsource = \"x\"\n[budget.claude]\nmonthly_api_eu = 5\n",
+        ),
+        "unknown key",
+    );
+    fails(&write("array.toml", "[prices]\nas_of = [1]\n"), "line 2");
+    // The future has no usage; a bad month is a bad call.
+    let config = fixtures().join("budget/agentmeter.toml");
+    let out = run(
+        "epoch-current",
+        &[
+            "--budget",
+            "--month",
+            "2999-01",
+            "--config",
+            config.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn daily_files_are_written_on_request_only_and_hold_numbers_only() {
+    let store = std::env::temp_dir().join(format!("agentmeter-cli-daily-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&store);
+    let config = fixtures().join("budget/agentmeter.toml");
+    let config = config.to_str().unwrap();
+    let with = |codex: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agentmeter"))
+            .args(args)
+            .env("CLAUDE_CONFIG_DIR", fixtures().join("does-not-exist"))
+            .env("CODEX_HOME", fixtures().join(codex))
+            .env("AGENTMETER_DATA_DIR", &store)
+            .env_remove("NO_COLOR")
+            .output()
+            .unwrap()
+    };
+    // Reading never writes.
+    assert!(
+        with(
+            "codex-cache-write",
+            &["--budget", "--month", "2026-08", "--config", config]
+        )
+        .status
+        .success()
+    );
+    assert!(!store.exists());
+
+    let out = with("codex-cache-write", &["--save-daily", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["daily"][0]["tool"], "codex");
+    assert_eq!(v["daily"][0]["days_added"], 1);
+    let file = std::fs::read_to_string(store.join("daily/codex.json")).unwrap();
+    let f: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(f["schema_version"], 1);
+    let keys: std::collections::BTreeSet<&str> = f["days"]["2026-08-01"]["m-code"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "cache_read",
+            "cache_write_1h",
+            "cache_write_5m",
+            "fresh",
+            "output",
+            "requests"
+        ]
+        .into_iter()
+        .collect()
+    );
+    for private in ["cx-2", "session", "project", "cwd"] {
+        assert!(!file.contains(private), "{private} in {file}");
+    }
+
+    // The logs of August are gone (another Codex home has other days): the file fills the month.
+    let out = with(
+        "codex-basic",
+        &[&["--tool", "codex"][..], &budget_args("2026-08", config)].concat(),
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let b = &v["sources"][0]["budget"];
+    assert_eq!(b["coverage"]["days_from_logs"], 0);
+    assert_eq!(b["coverage"]["days_from_daily_file"], 1);
+    assert_eq!(b["tokens"]["requests"], 2);
+    assert!(
+        b["coverage"]["daily_file"]
+            .as_str()
+            .unwrap()
+            .ends_with("daily/codex.json")
+    );
+
+    // A damaged file is reported, not used, and never overwritten.
+    std::fs::write(store.join("daily/codex.json"), "{").unwrap();
+    let out = with(
+        "codex-basic",
+        &[&["--tool", "codex"][..], &budget_args("2026-08", config)].concat(),
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["sources"][0]["budget"]["coverage"]["daily_file_problem"].is_string());
+    assert_eq!(v["sources"][0]["budget"]["tokens"]["requests"], 0);
+    let out = with("codex-basic", &["--save-daily"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        std::fs::read_to_string(store.join("daily/codex.json")).unwrap(),
+        "{"
+    );
+    let _ = std::fs::remove_dir_all(store);
 }

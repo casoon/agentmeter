@@ -5,14 +5,18 @@
 
 pub mod ai_report;
 pub mod before_after;
+pub mod budget;
 pub mod capture;
 pub mod check;
 pub mod compaction;
 pub mod compare;
+pub mod daily;
 pub mod findings;
 pub mod format;
 pub mod gaps;
 pub mod instructions;
+pub mod limits;
+pub mod minitoml;
 pub mod model;
 pub mod report;
 pub mod skills;

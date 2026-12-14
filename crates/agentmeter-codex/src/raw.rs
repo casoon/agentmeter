@@ -49,6 +49,32 @@ pub struct RawEvent {
     pub kind: Option<String>,
     #[serde(default)]
     pub info: Option<RawInfo>,
+    #[serde(default)]
+    pub rate_limits: Option<RawRateLimits>,
+}
+
+/// The provider's rate-limit state in a `token_count` event; credit and plan fields are not read.
+#[derive(Deserialize)]
+pub struct RawRateLimits {
+    #[serde(default)]
+    pub limit_id: Option<String>,
+    #[serde(default)]
+    pub primary: Option<RawLimitWindow>,
+    #[serde(default)]
+    pub secondary: Option<RawLimitWindow>,
+    #[serde(default)]
+    pub rate_limit_reached_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RawLimitWindow {
+    #[serde(default)]
+    pub used_percent: Option<f64>,
+    #[serde(default)]
+    pub window_minutes: Option<u64>,
+    /// Seconds since the Unix epoch.
+    #[serde(default)]
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +97,9 @@ pub struct RawTokens {
     pub cache_write_input_tokens: Option<u64>,
     #[serde(default)]
     pub output_tokens: Option<u64>,
-    /// Every other field, by name only (`reasoning_output_tokens` and `total_tokens` are known).
+    #[serde(default)]
+    pub reasoning_output_tokens: Option<u64>,
+    /// Every other field, by name only (`total_tokens` is known).
     #[serde(flatten)]
     pub rest: HashMap<String, IgnoredAny>,
 }

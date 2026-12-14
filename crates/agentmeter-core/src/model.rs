@@ -24,6 +24,16 @@ pub struct Request {
     pub output: u64,
     /// Context window of the model as the log states it (Codex); `None` when not recorded.
     pub window: Option<u64>,
+    /// Part of `output` the model spent thinking (Claude Code `thinking_tokens`, Codex
+    /// `reasoning_output_tokens`); `None` when the line does not record it.
+    pub thinking: Option<u64>,
+    /// `speed` of the usage as the log writes it (`standard`, `fast`, ...); `None` when absent.
+    /// Read and counted only; no price depends on it yet.
+    pub speed: Option<String>,
+    /// `inference_geo` of the usage as the log writes it (`global`, `not_available`, ...).
+    pub inference_geo: Option<String>,
+    /// Web searches the response made (`server_tool_use.web_search_requests`).
+    pub web_search: u64,
 }
 
 impl Request {
@@ -53,8 +63,25 @@ pub struct Compaction {
     pub auto: Option<bool>,
 }
 
+/// The cost the tool itself wrote into the log (Claude Code `cost-state`). Claude Code computes
+/// it locally at list price; it is an estimate of the tool, never a bill and never mixed with
+/// agentmeter's own figures.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolEstimatedCost {
+    /// Always "estimated by the tool", so the number never appears without it.
+    pub label: &'static str,
+    /// Sum over sessions of the last state per session and model.
+    pub usd: f64,
+    /// The same by model (the log's model name).
+    pub by_model: BTreeMap<String, f64>,
+}
+
+impl ToolEstimatedCost {
+    pub const LABEL: &'static str = "estimated by the tool";
+}
+
 /// What reading the logs saw, including what could not be used. Nothing is dropped silently.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct ReadStats {
     pub files: u64,
     pub lines: u64,
@@ -93,6 +120,24 @@ pub struct ReadStats {
     pub compactions_without_post_tokens: u64,
     /// Entries whose version is the placeholder `0.0.0`; left out of the version range.
     pub placeholder_version_entries: u64,
+    /// Cache misses the log names a reason for (Claude Code), by the log's own label; one per
+    /// response, streaming copies merged.
+    pub cache_miss_reasons: BTreeMap<String, u64>,
+    /// `cost-state` entries read (Claude Code), every line; the totals in them are cumulative.
+    pub cost_state_entries: u64,
+    /// Sessions that have at least one `cost-state` entry.
+    pub cost_state_sessions: u64,
+    /// Sessions whose `cost-state` says a model had no known price (`hasUnknownModelCost`).
+    pub cost_state_sessions_unknown_model_cost: u64,
+    /// The tool's own cost estimate from the last `cost-state` of each session; `None` when the
+    /// log has none.
+    pub tool_estimated_cost: Option<ToolEstimatedCost>,
+    /// Requests by `speed` as the log writes it; requests without the field are not counted.
+    pub request_speeds: BTreeMap<String, u64>,
+    /// Requests by `inference_geo` as the log writes it.
+    pub request_inference_geos: BTreeMap<String, u64>,
+    /// Web searches over all requests (`server_tool_use.web_search_requests`).
+    pub web_search_requests: u64,
     pub first_version: Option<String>,
     pub last_version: Option<String>,
 }
@@ -129,6 +174,11 @@ pub struct AgentLink {
     /// Where the log names the parent: `session_folder`, `spawn_record`, `fork_record` or
     /// `copied_history`.
     pub basis: Option<&'static str>,
+    /// The kind of agent as the log names it (`agentType` of the agent's meta file); `None` when
+    /// the log has none.
+    pub agent_type: Option<String>,
+    /// Steps from the main session the log records for this agent (`spawnDepth`).
+    pub spawn_depth: Option<u64>,
 }
 
 /// One finished run of a delegated agent as the log records it at the run's end. The duration is
@@ -141,6 +191,31 @@ pub struct AgentRun {
     /// When the log recorded the end of the run.
     pub end_ms: i64,
     pub duration_ms: u64,
+}
+
+/// A cache miss with the reason the log gives for it (Claude Code `diagnostics.cache_miss_reason`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CacheMiss {
+    /// The reason as the log names it, e.g. `messages_changed`; its own label, not interpreted.
+    pub reason: String,
+    /// Input tokens the log says missed the cache; `None` when it gives no number.
+    pub missed_tokens: Option<u64>,
+}
+
+/// One reading of a provider rate limit from a log (Codex `token_count` events): how much of a
+/// window the provider says is used. A share of the plan's limit, not a token count.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RateLimitSample {
+    pub source: usize,
+    pub time_ms: i64,
+    /// Which limit the reading belongs to (`codex`, `premium`, ...), as the log names it.
+    pub limit: String,
+    pub window_minutes: u64,
+    pub used_percent: f64,
+    /// When the window resets, milliseconds since the Unix epoch; `None` when not recorded.
+    pub resets_at_ms: Option<i64>,
+    /// Set when the log says the limit was reached, with the log's own label.
+    pub reached: Option<String>,
 }
 
 /// What the agent itself reports it would send at the start of a session in one directory
@@ -210,6 +285,10 @@ pub struct Dataset {
     /// Records of a finished run whose agent was not read: the id is part of the notice text,
     /// which is opened only together with the tool calls.
     pub agent_runs_unlinked: u64,
+    /// Cache misses the log names a reason for, by message id.
+    pub cache_misses: BTreeMap<String, CacheMiss>,
+    /// Rate-limit readings (Codex); consecutive identical readings of one file are kept once.
+    pub rate_limits: Vec<RateLimitSample>,
     pub stats: ReadStats,
 }
 

@@ -1,0 +1,162 @@
+//! `--budget` and `--save-daily`: the only places that read `agentmeter.toml` and read or write
+//! the daily files. A daily file is written only by `--save-daily`; `--budget` only reads it.
+
+use crate::cli::Options;
+use crate::{Source, captures};
+use agentmeter_core::budget::{self, BudgetReport, Config, Input};
+use agentmeter_core::daily::{self, Days};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// What `--budget` needs before the logs are read: the table and the month.
+pub struct Setup {
+    pub config: Config,
+    pub month: (i64, i64),
+}
+
+fn config_places() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let mut places = vec![PathBuf::from("agentmeter.toml")];
+    if let Some(d) = var("XDG_CONFIG_HOME") {
+        places.push(PathBuf::from(d).join("agentmeter/agentmeter.toml"));
+    } else if let Some(h) = var("HOME") {
+        places.push(PathBuf::from(h).join(".config/agentmeter/agentmeter.toml"));
+    }
+    places
+}
+
+pub fn setup(options: &Options, now_ms: i64) -> Result<Setup, String> {
+    let path = match &options.config {
+        Some(file) => PathBuf::from(file),
+        None => {
+            let places = config_places();
+            places.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
+                let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
+                format!(
+                    "no agentmeter.toml found (looked in {}); the price table is yours to write, see docs/reference/budget.md",
+                    looked.join(", ")
+                )
+            })?
+        }
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let config = budget::parse_config(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let current = budget::month_of(now_ms);
+    let month = options.month.unwrap_or(current);
+    if month > current {
+        return Err(format!("{:04}-{:02} is in the future", month.0, month.1));
+    }
+    Ok(Setup { config, month })
+}
+
+fn daily_path(tool: &str) -> Option<PathBuf> {
+    captures::data_dir().map(|d| d.join("daily").join(format!("{tool}.json")))
+}
+
+fn read_daily(path: &std::path::Path, tool: &str) -> Result<Days, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    daily::parse(&text, tool).map(|f| f.days)
+}
+
+/// The budget report of one source; the daily file, if there is one, fills the days the logs lack.
+pub fn analyse(source: &Source, setup: &Setup, now_ms: i64) -> BudgetReport {
+    let path = daily_path(source.tool).filter(|p| p.is_file());
+    let (stored, problem) = match path.as_deref().map(|p| read_daily(p, source.tool)) {
+        Some(Ok(days)) => (Some(days), None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
+    budget::report(&Input {
+        tool: source.tool,
+        requests: &source.dataset.requests,
+        config: &setup.config,
+        year: setup.month.0,
+        month: setup.month.1,
+        now_ms,
+        stored: stored.as_ref(),
+        stored_file: path.map(|p| p.display().to_string()),
+        stored_problem: problem,
+    })
+}
+
+/// `--save-daily`: merges the days of every source into its daily file.
+pub fn save_daily(sources: &[Source], now_ms: i64, json: bool) -> ExitCode {
+    let fail = |message: String| {
+        eprintln!("agentmeter: {message}");
+        ExitCode::FAILURE
+    };
+    let mut rows = Vec::new();
+    for source in sources {
+        let fresh = daily::aggregate(&source.dataset.requests);
+        if fresh.is_empty() {
+            rows.push(
+                serde_json::json!({"tool": source.tool, "written": false, "reason": "no requests"}),
+            );
+            continue;
+        }
+        let Some(path) = daily_path(source.tool) else {
+            return fail("no place for the daily files: set AGENTMETER_DATA_DIR".to_owned());
+        };
+        // A damaged file is not overwritten: it may hold days the logs no longer have.
+        let mut stored = if path.is_file() {
+            match read_daily(&path, source.tool) {
+                Ok(days) => days,
+                Err(e) => {
+                    return fail(format!(
+                        "{} is not usable ({e}); fix or delete it first",
+                        path.display()
+                    ));
+                }
+            }
+        } else {
+            Days::new()
+        };
+        let merged = daily::merge(&mut stored, &fresh);
+        let days = stored.len();
+        let text = serde_json::to_string_pretty(&daily::file(source.tool, stored, now_ms))
+            .unwrap_or_default()
+            + "\n";
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                let temp = path.with_extension("json.tmp");
+                std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, &path))
+            });
+        if let Err(e) = written {
+            return fail(format!("could not write {}: {e}", path.display()));
+        }
+        rows.push(serde_json::json!({
+            "tool": source.tool, "written": true, "file": path.display().to_string(),
+            "days_added": merged.added, "days_updated": merged.updated,
+            "days_kept": merged.kept, "days_stored": days,
+        }));
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version": 1, "daily": rows})
+        );
+    } else {
+        for row in &rows {
+            if row["written"] == true {
+                println!(
+                    "daily file {}: {} days added, {} updated, {} kept as stored, {} in all, in {}",
+                    row["tool"].as_str().unwrap_or(""),
+                    row["days_added"],
+                    row["days_updated"],
+                    row["days_kept"],
+                    row["days_stored"],
+                    row["file"].as_str().unwrap_or("")
+                );
+            } else {
+                println!(
+                    "daily file {}: no requests, nothing written",
+                    row["tool"].as_str().unwrap_or("")
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}

@@ -3,6 +3,7 @@
 //! Reads the local Claude Code and Codex CLI session logs and reports totals and findings.
 //! Read-only.
 
+mod budget;
 mod captures;
 mod cli;
 mod menu;
@@ -86,6 +87,8 @@ pub struct Analysis {
     pub before_after: Option<agentmeter_core::before_after::BeforeAfter>,
     /// What `--retention` found.
     pub retention: Option<agentmeter_core::gaps::Retention>,
+    /// What `--budget` estimated.
+    pub budget: Option<agentmeter_core::budget::BudgetReport>,
     /// What `--ai-report` condensed from the analyses above.
     pub ai_report: Option<agentmeter_core::ai_report::AiReport>,
 }
@@ -186,7 +189,11 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
     Analysis {
         quality: dataset.quality(),
         requests_in_period: requests.len() as u64,
-        summary: options.summary.then(|| summarize(&requests, &compactions)),
+        summary: options.summary.then(|| {
+            let mut summary = summarize(&requests, &compactions);
+            summary.rate_limits = agentmeter_core::limits::windows(&dataset.rate_limits, since_ms);
+            summary
+        }),
         sessions: options.sessions.then(|| sessions(&requests, &compactions)),
         projects: options.projects.then(|| projects(&requests)),
         findings: options
@@ -194,6 +201,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
             .then(|| evaluate(dataset, since_ms, probe.as_ref())),
         probe,
         instructions: None,
+        budget: None,
         ai_report: None,
         compare: options.compare.map(|days| {
             let (earlier, later) = agentmeter_core::compare::windows_before(now_ms, days);
@@ -358,6 +366,19 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     if let Some(code) = captures::store_action(options) {
         return code;
     }
+    let now_ms = now_ms();
+    // The price table is read first: a wrong one should not cost a read of all logs.
+    let budget_setup = if options.budget {
+        match budget::setup(options, now_ms) {
+            Ok(setup) => Some(setup),
+            Err(e) => {
+                eprintln!("agentmeter: --budget: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     let instructions_dir = match options.instructions.as_deref().map(Path::new) {
         Some(dir) if !dir.is_dir() => {
             eprintln!(
@@ -395,9 +416,9 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    if options.save_daily {
+        return budget::save_daily(&sources, now_ms, options.json);
+    }
     if interactive {
         return menu::run(sources, now_ms);
     }
@@ -417,7 +438,11 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
             }
             let probe = (options.probe && s.tool == "claude")
                 .then(|| run_probe(s, since_ms, io::stderr().is_terminal(), instructions_dir));
-            analyse_all(s, options, now_ms, probe, instructions_dir, &period)
+            let mut analysis = analyse_all(s, options, now_ms, probe, instructions_dir, &period);
+            analysis.budget = budget_setup
+                .as_ref()
+                .map(|setup| budget::analyse(s, setup, now_ms));
+            analysis
         })
         .collect();
     if let Some(name) = &options.project
@@ -505,6 +530,7 @@ pub fn report<'a>(
         compaction_causes: a.compaction_causes.as_ref(),
         before_after: a.before_after.as_ref(),
         retention: a.retention.as_ref(),
+        budget: a.budget.as_ref(),
         ai_report: a.ai_report.as_ref(),
     }
 }
@@ -527,6 +553,7 @@ fn ai_report(
         (options.compaction_causes, "compaction_causes"),
         (options.changed_on.is_some(), "before_after"),
         (options.retention, "retention"),
+        (options.budget, "budget"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

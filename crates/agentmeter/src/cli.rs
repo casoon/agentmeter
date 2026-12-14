@@ -178,6 +178,14 @@ pub struct Options {
     pub change_label: Option<String>,
     /// What to do with local captures.
     pub capture: Option<CaptureAction>,
+    /// The month's usage priced with the user's own table (`agentmeter.toml`), as an estimate.
+    pub budget: bool,
+    /// The month `--budget` covers (`YYYY-MM`); the current one when `None`.
+    pub month: Option<(i64, i64)>,
+    /// The `agentmeter.toml` to read instead of the default places.
+    pub config: Option<String>,
+    /// Write the daily aggregates of the logs to the local daily files.
+    pub save_daily: bool,
     /// Print the compact diagnosis report for an AI reader; implies findings.
     pub ai_report: bool,
     /// Findings the AI report keeps.
@@ -194,6 +202,8 @@ pub enum CaptureAction {
     Delete(String),
 }
 
+// One value per run: the size of the options does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Invocation {
     Run(Options),
@@ -270,6 +280,23 @@ where
                 options.compaction_causes = true;
             }
             "--retention" => options.retention = true,
+            "--budget" => options.budget = true,
+            "--save-daily" => options.save_daily = true,
+            "--month" => match args.next() {
+                Some(value) => match agentmeter_core::budget::parse_month(&value) {
+                    Some(month) => options.month = Some(month),
+                    None => {
+                        return Invocation::Error(format!(
+                            "`{value}` is not a month; use a month like 2026-12"
+                        ));
+                    }
+                },
+                None => return Invocation::Error("--month needs a month like 2026-12".to_owned()),
+            },
+            "--config" => match args.next() {
+                Some(value) => options.config = Some(value),
+                None => return Invocation::Error("--config needs a file".to_owned()),
+            },
             "--ai-report" => {
                 options.ai_report = true;
                 options.findings = true;
@@ -395,6 +422,28 @@ where
             "--changed-on sets both periods itself; it does not combine with --since".to_owned(),
         );
     }
+    if (options.month.is_some() || options.config.is_some()) && !options.budget {
+        return Invocation::Error("--month and --config need --budget".to_owned());
+    }
+    if options.budget && (options.since.is_some() || options.project.is_some()) {
+        return Invocation::Error(
+            "--budget covers a whole month of every project; it does not combine with --since \
+             or --project (use --month)"
+                .to_owned(),
+        );
+    }
+    if options.save_daily
+        && (options.budget
+            || options.since.is_some()
+            || options.project.is_some()
+            || options.capture.is_some())
+    {
+        return Invocation::Error(
+            "--save-daily writes every day the logs hold, alone: it does not combine with \
+             --budget, --since, --project or the capture options"
+                .to_owned(),
+        );
+    }
     if options.change_label.is_some()
         && options.changed_on.is_none()
         && !matches!(options.capture, Some(CaptureAction::Save(_)))
@@ -417,6 +466,8 @@ where
         || options.skills
         || options.compaction_causes
         || options.changed_on.is_some()
+        || options.budget
+        || options.save_daily
         || options.capture.is_some())
     {
         options.summary = true;
@@ -527,6 +578,23 @@ Options:
                          across other sources, projects or rule versions.
       --delete-capture <name>
                          Delete a capture.
+      --budget           The month's usage priced with the price table of your agentmeter.toml:
+                         an estimate of the API-equivalent value (a reconstructed API price if
+                         you set an API budget, else a list-price equivalent), the daily rate and
+                         a projection to the end of the month. What you pay and the estimate are
+                         never mixed; a model without a price makes the figure a lower bound,
+                         never 0. No network. Days the logs no longer hold come from the daily
+                         files if you wrote them (--save-daily). The month is the current one
+                         (UTC) unless --month says otherwise.
+      --month <YYYY-MM>  The month --budget covers.
+      --config <file>    The agentmeter.toml for --budget; else ./agentmeter.toml, else
+                         $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
+                         ~/.config/agentmeter/agentmeter.toml.
+      --save-daily       Write the token counts per UTC day and model of every source to
+                         <data dir>/daily/<tool>.json, so --budget survives the deletion of old
+                         logs (cleanupPeriodDays). Only on request, merged per day (the version
+                         with more requests wins), numbers only: no project, session, prompt or
+                         path. Data dir as for captures.
       --ai-report        A compact, machine-readable diagnosis for an AI to evaluate (JSON, own
                          layout): the top findings of --findings and, where you also give them,
                          of --tool-calls, --skills and --instructions, each with what was
@@ -741,6 +809,44 @@ mod tests {
             &["--delete-capture"],
             &["--compare-captures", "a"],
             &["--captures", "--delete-capture", "a"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn budget_stands_alone_and_takes_a_month_and_a_config() {
+        let Invocation::Run(options) =
+            run(&["--budget", "--month", "2026-10", "--config", "a.toml"])
+        else {
+            panic!("expected a run");
+        };
+        assert!(options.budget && !options.summary);
+        assert_eq!(options.month, Some((2026, 10)));
+        assert_eq!(options.config.as_deref(), Some("a.toml"));
+        for bad in [
+            &["--month", "2026-10"][..],
+            &["--config", "a.toml"],
+            &["--budget", "--month", "2026-13"],
+            &["--budget", "--month"],
+            &["--budget", "--since", "7d"],
+            &["--budget", "--project", "x"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn save_daily_writes_alone() {
+        let Invocation::Run(options) = run(&["--save-daily"]) else {
+            panic!("expected a run");
+        };
+        assert!(options.save_daily && !options.summary);
+        for bad in [
+            &["--save-daily", "--budget"][..],
+            &["--save-daily", "--since", "7d"],
+            &["--save-daily", "--project", "x"],
+            &["--save-daily", "--captures"],
         ] {
             assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
         }

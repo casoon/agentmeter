@@ -433,6 +433,10 @@ mod tests {
             cache_write_1h: 0,
             output: 1,
             window: None,
+            thinking: None,
+            speed: None,
+            inference_geo: None,
+            web_search: 0,
         }
     }
 
