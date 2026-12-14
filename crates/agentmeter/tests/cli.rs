@@ -327,6 +327,7 @@ fn documented_json_fields_equal_the_real_ones() {
         .filter(|(path, _)| {
             !path.starts_with("sources[].economics")
                 && !path.starts_with("sources[].scenario")
+                && !path.starts_with("actuals")
                 // Has its own test: the fixture here names no pricier model.
                 && path != "sources[].subagents.model_hints[]"
         })
@@ -334,6 +335,9 @@ fn documented_json_fields_equal_the_real_ones() {
             if path == "sources[]" {
                 fields.remove("economics");
                 fields.remove("scenario");
+            }
+            if path == "root" {
+                fields.remove("actuals");
             }
             (path, fields)
         })
@@ -4135,6 +4139,430 @@ fn documented_scenario_fields_equal_the_real_ones() {
         documented.len(),
         16,
         "the doc lists the scenario objects: {:?}",
+        documented.keys()
+    );
+    for (path, fields) in &documented {
+        let Some(object) = object_at(&v, path) else {
+            panic!("documented path {path} is not in the output");
+        };
+        let actual: std::collections::BTreeSet<String> =
+            object.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(&actual, fields, "fields of {path}");
+    }
+}
+
+// ---- actuals (--actuals) ----
+
+/// The scenario logs (provider A: USD, 0.5 EUR per USD; B: EUR) with the files of paid amounts of
+/// `tests/fixtures/actuals`. The 2026-11 reconstruction of `m-main` + `m-sub` is 0.922 USD
+/// (0.34 + 0.582) at A.
+struct Act {
+    scn: Scn,
+}
+
+fn act(name: &str) -> Act {
+    Act { scn: scn(name) }
+}
+
+fn actual_file(name: &str) -> String {
+    fixtures()
+        .join("actuals")
+        .join(name)
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+impl Act {
+    fn run_with(&self, book: &str, files: &[&str], extra: &[&str]) -> Output {
+        let list: Vec<String> = files.iter().map(|f| actual_file(f)).collect();
+        let list = list.join(",");
+        let mut args = vec!["--actuals", &list, "--prices", book];
+        args.extend_from_slice(extra);
+        in_store(&self.scn.store, "scenario", &args)
+    }
+
+    fn json_with(&self, book: &str, files: &[&str], extra: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--json"];
+        args.extend_from_slice(extra);
+        let out = self.run_with(book, files, &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["actuals"].clone()
+    }
+
+    fn json(&self, files: &[&str], extra: &[&str]) -> serde_json::Value {
+        self.json_with(&self.scn.a.clone(), files, extra)
+    }
+}
+
+fn actual_row<'a>(a: &'a serde_json::Value, month: &str, provider: &str) -> &'a serde_json::Value {
+    a["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["month"] == month && r["provider"] == provider)
+        .unwrap_or_else(|| panic!("no row {month} {provider}"))
+}
+
+fn cause_ids(row: &serde_json::Value) -> Vec<String> {
+    row["possible_causes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["cause"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn actuals_match_the_hand_calculation_and_keep_the_kinds_apart() {
+    let t = act("act-hand");
+    let a = t.json(
+        &["own-november.json", "own-eur.json", "cost-report.json"],
+        &[],
+    );
+    // Usage 1.00 + tax 0.19 = 1.19 paid; the reconstruction 0.922 against the usage of 1.00.
+    let r = actual_row(&a, "2026-11", "provider-a");
+    close(&r["paid"]["amount"], 1.19);
+    assert_eq!(r["paid"]["kind"], "paid");
+    close(&r["paid_items"]["tax"]["amount"], 0.19);
+    assert_eq!(r["basis"]["derived_from"], "usage");
+    close(&r["basis"]["amount"], 1.0);
+    close(&r["reconstructed"]["amount"], 0.922);
+    assert_eq!(r["reconstructed"]["kind"], "reconstructed");
+    close(&r["deviation"]["pct"], -7.8);
+    close(&r["deviation"]["difference"], -0.078);
+    assert_eq!(r["deviation"]["within_tolerance"], false);
+    // Tax is stated, so it is not offered as a cause; the others are hypotheses with a test.
+    let causes = cause_ids(r);
+    assert!(!causes.contains(&"tax".to_owned()), "{causes:?}");
+    assert!(causes.contains(&"logs_incomplete".to_owned()));
+    for c in r["possible_causes"].as_array().unwrap() {
+        for field in ["statement", "test", "falsified_if"] {
+            assert!(!c[field].as_str().unwrap().is_empty(), "{c}");
+        }
+    }
+    // File with its hash as origin.
+    assert_eq!(r["origin"][0]["file"], "own-november.json");
+    assert_eq!(r["origin"][0]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(r["origin"][0]["evidence"], "statement");
+
+    // EUR paid, the file's rate USD->EUR 0.9: 0.34 USD of m-main = 0.306 EUR against 0.40 paid
+    // (-23.5 %); no tax, fees or discount stated, so they are not determinable and are causes.
+    let b = actual_row(&a, "2026-11", "provider-b");
+    close(&b["reconstructed"]["amount"], 0.306);
+    assert_eq!(b["reconstructed"]["fx"]["origin"], "file");
+    close(&b["reconstructed"]["fx"]["rate"], 0.9);
+    close(&b["deviation"]["pct"], -23.5);
+    for item in ["usage", "discount", "fees", "tax"] {
+        assert_eq!(b["paid_items"][item]["state"], "not_determinable", "{item}");
+        assert!(b["paid_items"][item]["amount"].is_null());
+    }
+    assert_eq!(b["basis"]["complete"], false);
+    let causes = cause_ids(b);
+    for id in [
+        "tax",
+        "credit_fee",
+        "exchange_rate",
+        "timezone",
+        "other_account",
+    ] {
+        assert!(causes.contains(&id.to_owned()), "{id} in {causes:?}");
+    }
+
+    // EUR without a rate in the file: the rate of the price book (0.5): 0.922 USD = 0.461 EUR.
+    let e = actual_row(&a, "2026-11", "provider-e");
+    close(&e["reconstructed"]["amount"], 0.461);
+    assert_eq!(e["reconstructed"]["fx"]["origin"], "price_book");
+    close(&e["deviation"]["pct"], -7.8);
+
+    // A cost report: cents, per model; 0.05 USD of web search has no model and is neither
+    // reconstructed nor in the basis. 0.922 against 0.34 + 0.60 = 0.94 is -1.9149 %, within 2 %.
+    let c = actual_row(&a, "2026-11", "anthropic");
+    close(&c["paid"]["amount"], 0.99);
+    close(&c["basis"]["amount"], 0.94);
+    close(&c["basis"]["not_reconstructed"], 0.05);
+    close(&c["deviation"]["pct"], -1.9149);
+    assert_eq!(c["deviation"]["within_tolerance"], true);
+    assert!(c["possible_causes"].as_array().unwrap().is_empty());
+    assert_eq!(c["period"]["whole_month"], false);
+    assert_eq!(c["period"]["days_covered"], 2);
+    assert_eq!(c["origin"][0]["evidence"], "api_cost_report");
+    let models = c["models"].as_array().unwrap();
+    let sub = models.iter().find(|m| m["model"] == "m-sub").unwrap();
+    close(&sub["paid"]["amount"], 0.6);
+    close(&sub["reconstructed"]["amount"], 0.582);
+    close(&sub["deviation_pct"], -3.0);
+    // The cost report states no tax: it is not determinable, not 0.
+    assert_eq!(c["paid_items"]["tax"]["state"], "not_determinable");
+
+    // Nothing is added: there is no field that sums, and paid and reconstructed stay objects of
+    // their own kinds.
+    let text = serde_json::to_string(&a).unwrap();
+    for word in [
+        "\"total\"",
+        "\"sum\"",
+        "\"combined\"",
+        "\"score\"",
+        "\"rank\"",
+    ] {
+        assert!(!text.contains(word), "{word}");
+    }
+    for r in a["rows"].as_array().unwrap() {
+        assert_eq!(r["paid"]["kind"], "paid");
+        assert_eq!(r["reconstructed"]["kind"], "reconstructed");
+        assert_ne!(r["paid"]["kind"], r["reconstructed"]["kind"]);
+    }
+}
+
+#[test]
+fn actuals_without_a_scope_or_price_or_rate_are_not_determinable_never_zero() {
+    let t = act("act-unknown");
+    let a = t.json(&["own-november.json"], &[]);
+    // No model named: the reconstruction cannot be set, and is not 0.
+    let c = actual_row(&a, "2026-11", "provider-c");
+    assert!(c["reconstructed"]["amount"].is_null());
+    assert_eq!(c["reconstructed"]["completeness"], "unknown");
+    assert_eq!(c["deviation"]["compared"], false);
+    assert!(c["deviation"]["pct"].is_null() && c["deviation"]["difference"].is_null());
+    assert!(c["possible_causes"].as_array().unwrap().is_empty());
+    assert!(
+        c["reconstructed"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("names no model")
+    );
+    // A cost report that is not grouped by description names no model either.
+    let u = t.json(&["cost-report-ungrouped.json"], &[]);
+    let r = actual_row(&u, "2026-11", "anthropic");
+    assert!(r["reconstructed"]["amount"].is_null());
+    assert!(
+        r["reconstructed"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("description")
+    );
+    assert_eq!(r["basis"]["complete"], false);
+
+    // A book in EUR and a paid amount in USD without a rate between them.
+    let b = &t.scn.b;
+    let a = t.json_with(b, &["cost-report.json"], &[]);
+    let r = actual_row(&a, "2026-11", "anthropic");
+    assert!(r["reconstructed"]["amount"].is_null());
+    assert!(
+        r["reconstructed"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no exchange rate from EUR to USD")
+    );
+    assert_eq!(r["deviation"]["compared"], false);
+}
+
+#[test]
+fn actuals_with_a_model_without_a_price_are_a_lower_bound() {
+    let t = act("act-lower");
+    // Book B prices m-main (0.246 EUR for its two requests) but not m-sub.
+    let a = t.json_with(&t.scn.b.clone(), &["own-eur.json"], &[]);
+    let r = actual_row(&a, "2026-11", "provider-e");
+    close(&r["reconstructed"]["amount"], 0.246);
+    assert_eq!(r["reconstructed"]["completeness"], "lower_bound");
+    assert_eq!(r["reconstructed"]["unpriced"][0]["model"], "m-sub");
+    close(&r["deviation"]["pct"], -50.8);
+    assert_eq!(r["deviation"]["completeness"], "lower_bound");
+    assert!(cause_ids(r).contains(&"missing_prices".to_owned()));
+    // The model row of the unpriced model has no amount of its own.
+    let sub = r["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "m-sub")
+        .unwrap();
+    assert!(sub["reconstructed"]["amount"].is_null());
+    let text = String::from_utf8(t.run_with(&t.scn.b, &["own-eur.json"], &[]).stdout).unwrap();
+    assert!(text.contains("at least"), "{text}");
+    assert!(text.contains("lower bound"));
+}
+
+#[test]
+fn actuals_of_single_days_reconstruct_only_those_days() {
+    let t = act("act-days");
+    // The report covers 2026-11-12 only; the logs have requests on the 10th: none of them counts.
+    let a = t.json(&["cost-report-other-day.json"], &[]);
+    let r = actual_row(&a, "2026-11", "anthropic");
+    assert_eq!(r["period"]["days_covered"], 1);
+    assert_eq!(r["reconstructed"]["requests"], 0);
+    close(&r["reconstructed"]["amount"], 0.0);
+    close(&r["deviation"]["pct"], -100.0);
+    // Two files that both hold the 10th are refused, not counted twice.
+    let out = t.run_with(
+        &t.scn.a,
+        &["cost-report.json", "cost-report-ungrouped.json"],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("overlap"));
+}
+
+#[test]
+fn actuals_month_filter_limits_the_rows() {
+    let t = act("act-month");
+    let a = t.json(&["own-november.json"], &["--month", "2026-10"]);
+    let rows = a["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["month"], "2026-10");
+    assert_eq!(a["month_filter"], "2026-10");
+}
+
+#[test]
+fn actuals_are_reproducible_read_only_and_hold_no_contents() {
+    let a = act("act-repro-a");
+    let b = act("act-repro-b");
+    // The same files in another directory: the output does not name where they are.
+    let copy = temp_store("act-copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    let names = ["own-november.json", "own-eur.json", "cost-report.json"];
+    for n in names {
+        std::fs::copy(actual_file(n), copy.join(n)).unwrap();
+    }
+    let before: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| std::fs::read(copy.join(n)).unwrap())
+        .collect();
+    let list: Vec<String> = names
+        .iter()
+        .map(|n| copy.join(n).to_str().unwrap().to_owned())
+        .collect();
+    let list = list.join(",");
+    let moved = in_store(
+        &b.scn.store,
+        "scenario",
+        &["--json", "--actuals", &list, "--prices", &b.scn.a],
+    );
+    let here = a.run_with(&a.scn.a, &names, &["--json"]);
+    assert!(here.status.success() && moved.status.success());
+    assert_eq!(here.stdout, moved.stdout, "same files, same JSON");
+    let after: Vec<Vec<u8>> = names
+        .iter()
+        .map(|n| std::fs::read(copy.join(n)).unwrap())
+        .collect();
+    assert_eq!(before, after, "the files are only read");
+    assert_eq!(
+        std::fs::read_dir(&copy).unwrap().count(),
+        names.len(),
+        "nothing is written next to them"
+    );
+    // The text too is the same, and neither holds a session, project or path of the logs.
+    let t1 = a.run_with(&a.scn.a, &names, &[]);
+    let t2 = in_store(
+        &b.scn.store,
+        "scenario",
+        &["--actuals", &list, "--prices", &b.scn.a],
+    );
+    assert_eq!(t1.stdout, t2.stdout);
+    for out in [&here.stdout, &t1.stdout] {
+        let text = String::from_utf8_lossy(out);
+        for private in ["sess-sc", "/work/demo", "demo", copy.to_str().unwrap()] {
+            assert!(!text.contains(private), "{private}");
+        }
+    }
+    // The text names every kind next to its amount.
+    let text = String::from_utf8_lossy(&t1.stdout);
+    assert!(text.contains("[paid]") && text.contains("[reconstructed]"));
+    assert!(text.contains("not determinable"));
+}
+
+#[test]
+fn actuals_refuse_unusable_files_and_calls() {
+    let t = act("act-errors");
+    let store = &t.scn.store;
+    let scratch = temp_store("act-bad");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let write = |name: &str, text: &str| {
+        let p = scratch.join(name);
+        std::fs::write(&p, text).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let entry = r#"{"kind":"paid","month":"2026-11","provider":"p","currency":"USD","total":1,"models":["m-main"]}"#;
+    let head = r#"{"format":"agentmeter-actuals","version":1,"source":"t","entries":["#;
+    let cases = [
+        (actual_file("openai-costs.json"), "OpenAI"),
+        (
+            scratch.join("missing.json").to_str().unwrap().to_owned(),
+            "could not read",
+        ),
+        (write("junk.json", "not json"), "not JSON"),
+        (write("other.json", "{\"a\":1}"), "no format that is read"),
+        (
+            write(
+                "nosource.json",
+                &format!("{}{entry}]}}", head.replace("\"t\"", "\"\"")),
+            ),
+            "source",
+        ),
+        (
+            write(
+                "estimate.json",
+                &format!("{head}{}]}}", entry.replace("paid", "estimate")),
+            ),
+            "only `paid`",
+        ),
+        (
+            write("twice.json", &format!("{head}{entry},{entry}]}}")),
+            "more than one file",
+        ),
+    ];
+    for (file, expected) in &cases {
+        let out = in_store(
+            store,
+            "scenario",
+            &["--actuals", file, "--prices", &t.scn.a],
+        );
+        assert_eq!(out.status.code(), Some(2), "{file}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--actuals") && err.contains(expected), "{err}");
+    }
+    for args in [
+        &["--actuals"][..],
+        &["--actuals", ""],
+        &["--actuals", "a.json,"],
+        &["--actuals", "a.json", "--since", "7d"],
+        &["--actuals", "a.json", "--project", "x"],
+        &["--actuals", "a.json", "--save-daily"],
+    ] {
+        let out = in_store(store, "scenario", args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(scratch);
+}
+
+#[test]
+fn documented_actuals_fields_equal_the_real_ones() {
+    let t = act("act-doc");
+    let config = fixtures().join("economics/agentmeter.toml");
+    // Book B (EUR) with the USD files: the file's rate in use, m-sub unpriced, a plan declared.
+    let out = t.run_with(
+        &t.scn.b,
+        &["own-november.json", "own-eur.json", "cost-report.json"],
+        &["--json", "--config", config.to_str().unwrap()],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let documented: std::collections::BTreeMap<_, _> = documented_fields()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("actuals"))
+        .collect();
+    assert_eq!(
+        documented.len(),
+        21,
+        "the doc lists the actuals objects: {:?}",
         documented.keys()
     );
     for (path, fields) in &documented {

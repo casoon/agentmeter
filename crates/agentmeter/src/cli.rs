@@ -195,6 +195,8 @@ pub struct Options {
     pub scenario_prices: Vec<String>,
     /// Multiplies every token class of the scenario rows; `None` = 1, no adjustment.
     pub token_factor: Option<f64>,
+    /// Files of paid amounts (invoice or usage exports) to set beside the reconstruction.
+    pub actuals: Vec<String>,
     /// The month `--budget`, `--economics` and `--scenario` cover (`YYYY-MM`); the current one
     /// when `None`.
     pub month: Option<(i64, i64)>,
@@ -392,6 +394,15 @@ where
                     );
                 }
             },
+            "--actuals" => match args.next().map(|v| parse_names(&v)) {
+                Some(Some(files)) => options.actuals = files,
+                _ => {
+                    return Invocation::Error(
+                        "--actuals needs files of paid amounts like november.json,cost-report.json"
+                            .to_owned(),
+                    );
+                }
+            },
             "--save-daily" => options.save_daily = true,
             "--month" => match args.next() {
                 Some(value) => match agentmeter_core::budget::parse_month(&value) {
@@ -572,6 +583,7 @@ where
         let others = options.budget
             || options.economics
             || options.scenario
+            || !options.actuals.is_empty()
             || options.save_daily
             || options.prices.is_some()
             || options.since.is_some()
@@ -633,19 +645,20 @@ where
             "--changed-on sets both periods itself; it does not combine with --since".to_owned(),
         );
     }
+    let actuals = !options.actuals.is_empty();
     if (options.month.is_some() || options.config.is_some())
-        && !(options.budget || options.economics || options.scenario)
+        && !(options.budget || options.economics || options.scenario || actuals)
     {
         return Invocation::Error(
-            "--month and --config need --budget, --economics or --scenario".to_owned(),
+            "--month and --config need --budget, --economics, --scenario or --actuals".to_owned(),
         );
     }
-    if (options.budget || options.economics || options.scenario)
+    if (options.budget || options.economics || options.scenario || actuals)
         && (options.since.is_some() || options.project.is_some())
     {
         return Invocation::Error(
-            "--budget, --economics and --scenario cover a whole month of every project; they do \
-             not combine with --since or --project (use --month)"
+            "--budget, --economics, --scenario and --actuals cover whole months of every project; \
+             they do not combine with --since or --project (use --month)"
                 .to_owned(),
         );
     }
@@ -677,6 +690,7 @@ where
         && (options.budget
             || options.economics
             || options.scenario
+            || actuals
             || options.prices.is_some()
             || options.since.is_some()
             || options.project.is_some()
@@ -684,7 +698,7 @@ where
     {
         return Invocation::Error(
             "--save-daily writes every day the logs hold, alone: it does not combine with \
-             --budget, --economics, --scenario, --prices, --since, --project or the capture options"
+             --budget, --economics, --scenario, --actuals, --prices, --since, --project or the capture options"
                 .to_owned(),
         );
     }
@@ -713,6 +727,7 @@ where
         || options.budget
         || options.economics
         || options.scenario
+        || actuals
         || options.save_daily
         || importing
         || options.prices_diff.is_some()
@@ -867,7 +882,17 @@ Options:
                          at another provider's prices, and --scenario-model in each book.
       --token-factor <x> Multiplies every token class of the scenario rows (0.1 to 10,
                          default 1 = as logged), e.g. 1.3 for a tokenizer that counts more.
-      --month <YYYY-MM>  The month --budget, --economics and --scenario cover.
+      --actuals <list>   Files of what you paid (an invoice you wrote down in the agentmeter
+                         format, or the JSON of Anthropic's cost report, fetched by you),
+                         set beside the reconstruction of the same models and months, from
+                         the same logs and price book as --economics, and beside your plan
+                         figures. Paid, reconstructed and plan amounts are never mixed or
+                         added; the deviation per month and provider comes with possible
+                         causes as hypotheses; tax, fees and discount are their own items,
+                         \"not determinable\" when the file does not state them. Files are
+                         only read. No network. --month limits it to one month.
+      --month <YYYY-MM>  The month --budget, --economics and --scenario cover (--actuals: limits
+                         the months of the files).
       --config <file>    The agentmeter.toml for --budget, --economics and --scenario; else ./agentmeter.toml, else
                          $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
                          ~/.config/agentmeter/agentmeter.toml.

@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-11-10T00:00:00Z",
+      "ending_at": "2026-11-11T00:00:00Z",
+      "results": [
+        {"amount": "99.0", "currency": "USD", "description": null, "model": null, "cost_type": null}
+      ]
+    }
+  ],
+  "has_more": false,
+  "next_page": null
+}

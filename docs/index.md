@@ -43,6 +43,9 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--scenario`: what the same tokens of a month would cost at the prices of other snapshots, as
   other models, at other cache hit rates or with more tokens; sub-agents as another model as a
   hypothesis. A price scenario, not evidence of performance. See [Scenarios](reference/scenarios/).
+- `--actuals`: what you paid, from a file you give (your own format or an Anthropic cost report),
+  beside the reconstruction of the same models and months; the deviation with possible causes as
+  hypotheses, tax and fees as their own items. Read only, no network. See [Paid amounts](reference/actuals/).
 - `--tool-calls`: repeated reads of the same file area, identical failed calls, very large outputs.
 - `--instructions <dir>`: the instruction files that apply to a directory, with size and load state.
 - `--skills`: installed Claude Code skills that were called, and those that were not observed.

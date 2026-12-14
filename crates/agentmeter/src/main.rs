@@ -383,11 +383,14 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return ExitCode::from(2);
     }
     // The price table is read first: a wrong one should not cost a read of all logs.
-    let budget_setup = if options.budget || options.economics || options.scenario {
+    let with_actuals = !options.actuals.is_empty();
+    let budget_setup = if options.budget || options.economics || options.scenario || with_actuals {
         match budget::setup(options, now_ms) {
             Ok(setup) => Some(setup),
             Err(e) => {
-                let flag = if options.scenario {
+                let flag = if with_actuals {
+                    "--actuals"
+                } else if options.scenario {
                     "--scenario"
                 } else if options.economics {
                     "--economics"
@@ -400,6 +403,17 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         }
     } else {
         None
+    };
+    let actuals_files = if with_actuals {
+        match budget::load_actuals(options) {
+            Ok(files) => files,
+            Err(e) => {
+                eprintln!("agentmeter: --actuals: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        Vec::new()
     };
     let instructions_dir = match options.instructions.as_deref().map(Path::new) {
         Some(dir) if !dir.is_dir() => {
@@ -498,6 +512,18 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
             _ => None,
         };
     }
+    let actuals = match &budget_setup {
+        Some(setup) if with_actuals => {
+            match budget::actuals(&sources, setup, &actuals_files, options, now_ms) {
+                Ok(report) => Some(report),
+                Err(e) => {
+                    eprintln!("agentmeter: --actuals: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        _ => None,
+    };
     if let Some(name) = &options.project
         && instructions_dir.is_none()
         && sources.iter().all(|s| s.dataset.requests.is_empty())
@@ -521,13 +547,20 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     } else if options.renderreport {
         println!("{}", render::renderreport_request(&reports));
     } else if options.json {
-        println!("{}", render::json(&reports));
+        println!("{}", render::json(&reports, actuals.as_ref()));
     } else {
         let terminal = std::io::stdout().is_terminal();
         let color = terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
         let style = Style::new(color, render::terminal_columns().filter(|_| terminal));
         let blocks: Vec<String> = reports.iter().map(|r| render::text(r, style)).collect();
         print!("{}", blocks.join("\n"));
+        if let Some(a) = &actuals {
+            print!(
+                "{}{}",
+                if blocks.is_empty() { "" } else { "\n" },
+                render::actuals_text(a, style)
+            );
+        }
     }
     ExitCode::SUCCESS
 }
@@ -611,6 +644,7 @@ fn ai_report(
         (options.budget, "budget"),
         (options.economics, "economics"),
         (options.scenario, "scenario"),
+        (!options.actuals.is_empty(), "actuals"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))

@@ -127,6 +127,7 @@ agentmeter --retention         # also read cleanupPeriodDays and compare it with
 agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
 agentmeter --economics         # cost per token class, plan history, break-even range, cache what-if (see below)
 agentmeter --scenario --scenario-model <m> --prices <id>  # the month's tokens at other prices, models or hit rates (see below)
+agentmeter --actuals nov.json --prices <id>  # what you paid, from a file, beside the reconstruction (see below)
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
 agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
@@ -311,6 +312,20 @@ model or provider does the same work. Every amount is a `scenario`, every output
 assumptions (prices per snapshot and day, identical tokens, cache, currency and rate), a missing
 price makes a row a lower bound or "not comparable" and is never 0. No ranking, no score, no
 network. Details: [docs/reference/scenarios.md](docs/reference/scenarios.md).
+
+## Paid amounts: `--actuals`
+
+`--actuals <file>[,<file>]` reads what you paid from files you give: a file in the agentmeter format
+(month, provider, currency, total, optional usage, discount, fees, tax, models) or the JSON of
+Anthropic's cost report that you fetched yourself with `curl`. For each month and provider it
+shows the paid amount (`paid`, with the file name and SHA-256) **next to** the reconstruction of the
+same models (`reconstructed`) and your plan figures, never added or mixed, and the deviation in
+percent. Possible causes (tax, fees, discount, missing prices, other account, time zone) are
+hypotheses with a test and what would refute them. Tax, fees and discount are their own items, "not
+determinable" where the file does not state them; a missing price is never 0 and the reconstruction
+is never corrected. Files are only read; no network. Other exports (OpenAI costs, invoices as PDF)
+are not read because their schema is not documented well enough; write them into the own format.
+Details: [docs/reference/actuals.md](docs/reference/actuals.md).
 
 ## Before and after a change: `--changed-on <date>`
 

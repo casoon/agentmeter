@@ -1,0 +1,48 @@
+{
+  "format": "agentmeter-actuals",
+  "version": 1,
+  "source": "synthetic test figures, typed from an invented invoice (not a real bill)",
+  "currency": "USD",
+  "fx": {
+    "from": "USD",
+    "to": "EUR",
+    "rate": 0.9,
+    "date": "2026-12-01",
+    "source": "synthetic rate for a test",
+    "kind": "user"
+  },
+  "entries": [
+    {
+      "kind": "paid",
+      "month": "2026-11",
+      "provider": "provider-a",
+      "total": 1.19,
+      "usage": 1.0,
+      "discount": 0,
+      "fees": 0,
+      "tax": 0.19,
+      "models": ["m-main", "m-sub"]
+    },
+    {
+      "kind": "paid",
+      "month": "2026-11",
+      "provider": "provider-b",
+      "currency": "EUR",
+      "total": 0.4,
+      "models": ["m-main"]
+    },
+    {
+      "kind": "paid",
+      "month": "2026-11",
+      "provider": "provider-c",
+      "total": 5.0
+    },
+    {
+      "kind": "paid",
+      "month": "2026-10",
+      "provider": "provider-a",
+      "total": 2.0,
+      "models": ["m-main"]
+    }
+  ]
+}

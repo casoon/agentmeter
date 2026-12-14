@@ -345,6 +345,231 @@ fn amount_text(a: &agentmeter_core::economics::Amount) -> String {
     }
 }
 
+/// A paid or reconstructed amount in its own currency, with its kind.
+fn money_text(m: &agentmeter_core::actuals::Money) -> String {
+    let kind = m.kind.replace('_', " ");
+    match (m.amount, m.completeness) {
+        (Some(v), "lower_bound") => format!("at least {v:.2} {} [{kind}]", m.currency),
+        (Some(v), _) => format!("{v:.2} {} [{kind}]", m.currency),
+        (None, _) => format!("not determinable [{kind}]"),
+    }
+}
+
+/// `--actuals`: paid amounts beside the reconstruction and the plan figures, never added.
+pub fn actuals_text(r: &agentmeter_core::actuals::ActualsReport, style: Style) -> String {
+    let mut out = heading(
+        style,
+        "PAID AGAINST RECONSTRUCTED (side by side, never added)",
+    );
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
+    out += &row("note", r.notice);
+    out += &row(
+        "prices",
+        &format!(
+            "{} as of {} · {} · source: {}",
+            r.prices
+                .snapshot_id
+                .as_ref()
+                .map_or("table".to_owned(), |id| format!("snapshot {id}")),
+            r.prices.as_of,
+            r.prices.currency,
+            r.prices.source
+        ),
+    );
+    out += &row("logs read", &r.logs_read.join(", "));
+    for f in &r.files {
+        out += &row(
+            "file",
+            &format!(
+                "{} · {} · {} entries · sha256 {} · source: {}",
+                f.file,
+                f.format,
+                f.entries,
+                &f.sha256[..16],
+                f.source
+            ),
+        );
+    }
+    if r.rows.is_empty() {
+        out += &row("rows", "the files hold nothing for this month");
+    }
+    for x in &r.rows {
+        let state = if x.state == "complete" {
+            ""
+        } else {
+            " · month in progress"
+        };
+        let period = if x.period.whole_month {
+            String::new()
+        } else {
+            format!(
+                " · {} of {} days covered",
+                x.period.days_covered, x.period.days_in_month
+            )
+        };
+        out += &format!(
+            "\n{}\n",
+            style.bold(&format!("  {} · {}{state}{period}", x.month, x.provider))
+        );
+        out += &row("paid", &money_text(&x.paid));
+        for (name, i) in [
+            ("usage", &x.paid_items.usage),
+            ("discount", &x.paid_items.discount),
+            ("fees", &x.paid_items.fees),
+            ("tax", &x.paid_items.tax),
+        ] {
+            let text = match i.amount {
+                Some(v) => format!("{v:.2} {}", i.currency),
+                None => "not determinable (not stated in the file)".to_owned(),
+            };
+            out += &row("", &format!("  {name}: {text}"));
+        }
+        let basis_note = match (x.basis.derived_from, x.basis.complete) {
+            ("lines_with_model", _) => "the paid lines that name a model".to_owned(),
+            ("usage", _) => "the usage amount of the file".to_owned(),
+            (_, true) => "the paid total less the items the file states".to_owned(),
+            _ => format!(
+                "the paid total less the items the file states; {} not stated, so it may still hold them",
+                x.basis.unknown_items.join(", ")
+            ),
+        };
+        out += &row(
+            "compared with",
+            &format!("{:.2} {} = {basis_note}", x.basis.amount, x.basis.currency),
+        );
+        out += &row("reconstructed", &money_text(&x.reconstructed.money));
+        if let Some(reason) = &x.reconstructed.reason {
+            out += &row("", &format!("  not determinable: {reason}"));
+        } else {
+            out += &row(
+                "",
+                &format!(
+                    "  {} requests of {}",
+                    count(x.reconstructed.requests),
+                    x.reconstructed.scope_models.join(", ")
+                ),
+            );
+        }
+        if let Some(fx) = &x.reconstructed.fx {
+            out += &row(
+                "",
+                &format!(
+                    "  at {} {} per {} ({}, {}, from {})",
+                    fx.rate,
+                    fx.to,
+                    fx.from,
+                    fx.date,
+                    fx.source,
+                    fx.origin.replace('_', " ")
+                ),
+            );
+        }
+        for u in &x.reconstructed.unpriced {
+            out += &row(
+                "",
+                &format!(
+                    "  unpriced: {} · {} requests · {}",
+                    u.model,
+                    count(u.requests),
+                    u.reason
+                ),
+            );
+        }
+        let d = &x.deviation;
+        match (d.pct, d.difference) {
+            (Some(p), Some(diff)) => {
+                let lower = if d.completeness == "lower_bound" {
+                    " (the reconstruction is a lower bound)"
+                } else {
+                    ""
+                };
+                let within = if d.within_tolerance == Some(true) {
+                    format!(" · within {}%", d.tolerance_pct)
+                } else {
+                    String::new()
+                };
+                out += &row(
+                    "deviation",
+                    &format!(
+                        "{p:+.2}% ({diff:+.2} {}) reconstructed against the paid basis{within}{lower}",
+                        d.currency
+                    ),
+                );
+            }
+            _ => {
+                out += &row(
+                    "deviation",
+                    &format!("not determinable: {}", d.reason.as_deref().unwrap_or("")),
+                );
+            }
+        }
+        for m in x.models.iter().filter(|m| m.paid.is_some()) {
+            out += &row(
+                "",
+                &format!(
+                    "  {}: {} · {}{}",
+                    m.model,
+                    m.paid.as_ref().map_or(String::new(), money_text),
+                    money_text(&m.reconstructed),
+                    m.deviation_pct
+                        .map_or(String::new(), |p| format!(" · {p:+.2}%"))
+                ),
+            );
+        }
+        for c in &x.possible_causes {
+            out += &row(
+                "possible cause",
+                &format!("{} (hypothesis): {}", c.cause, c.hypothesis.statement),
+            );
+            out += &row("", &format!("  test: {}", c.hypothesis.test));
+            out += &row("", &format!("  refuted if: {}", c.hypothesis.falsified_if));
+        }
+        for n in &x.notes {
+            out += &row("note", n);
+        }
+        for o in &x.origin {
+            out += &row(
+                "origin",
+                &format!(
+                    "{} (sha256 {}) · {} · {}",
+                    o.file,
+                    &o.sha256[..16],
+                    o.format,
+                    o.evidence.replace('_', " ")
+                ),
+            );
+        }
+    }
+    if !r.plan_context.is_empty() {
+        out += &format!(
+            "\n{}\n",
+            style.bold("  Plan figures of --economics (not payments)")
+        );
+        for p in &r.plan_context {
+            let text = if p.available {
+                let part = |label: &str, a: &Option<agentmeter_core::economics::Amount>| {
+                    a.as_ref()
+                        .map_or(String::new(), |a| format!(" · {label}: {}", amount_text(a)))
+                };
+                format!(
+                    "{}{}{}",
+                    part("declared", &p.declared).trim_start_matches(" · "),
+                    part("on plan days", &p.on_plan_days),
+                    part("outside plan days", &p.outside_plan_days)
+                )
+            } else {
+                format!("no plan declared: {}", p.reason.as_deref().unwrap_or(""))
+            };
+            out += &row(&format!("{} {}", p.month, p.tool), &text);
+        }
+        if let Some(p) = r.plan_context.first() {
+            out += &row("meaning", p.meaning);
+        }
+    }
+    out
+}
+
 fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) -> String {
     use agentmeter_core::scenario::{Row, Section};
     let mut out = heading(
@@ -3308,10 +3533,16 @@ fn list(map: &std::collections::BTreeMap<String, u64>) -> String {
         .join(", ")
 }
 
-pub fn json(reports: &[Report]) -> String {
+pub fn json(
+    reports: &[Report],
+    actuals: Option<&agentmeter_core::actuals::ActualsReport>,
+) -> String {
     let sources: Vec<Value> = reports.iter().map(json_source).collect();
-    serde_json::to_string_pretty(&json!({ "schema_version": SCHEMA_VERSION, "sources": sources }))
-        .expect("serialisable")
+    let mut root = json!({ "schema_version": SCHEMA_VERSION, "sources": sources });
+    if let (Some(a), Some(map)) = (actuals, root.as_object_mut()) {
+        map.insert("actuals".to_owned(), json!(a));
+    }
+    serde_json::to_string_pretty(&root).expect("serialisable")
 }
 
 /// `--renderreport`: the sections of `--json` as a request for `renderreport render`, which makes

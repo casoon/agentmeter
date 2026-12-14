@@ -3,6 +3,7 @@
 
 use crate::cli::Options;
 use crate::{Source, captures, prices};
+use agentmeter_core::actuals::{self, ActualsReport, Loaded, PlanContext};
 use agentmeter_core::budget::{self, BudgetReport, Config, Input};
 use agentmeter_core::daily::{self, Days};
 use agentmeter_core::economics::{self, EconomicsReport};
@@ -163,6 +164,73 @@ pub fn scenario(
         month: setup.month.1,
         now_ms,
     });
+    report.check()?;
+    Ok(report)
+}
+
+/// Reads the files of `--actuals`; they are only read, and a file that is not usable names why.
+pub fn load_actuals(options: &Options) -> Result<Vec<Loaded>, String> {
+    options
+        .actuals
+        .iter()
+        .map(|file| {
+            let bytes = std::fs::read(file).map_err(|e| format!("could not read {file}: {e}"))?;
+            actuals::parse(file, &bytes)
+        })
+        .collect()
+}
+
+/// The `--actuals` report: the paid amounts of the files against the reconstruction of the same
+/// models from the logs of every source, with the plan figures of `--economics` beside them. It
+/// refuses its own output when it breaks a promise.
+pub fn actuals(
+    sources: &[Source],
+    setup: &Setup,
+    files: &[Loaded],
+    options: &Options,
+    now_ms: i64,
+) -> Result<ActualsReport, String> {
+    let requests: Vec<&agentmeter_core::model::Request> = sources
+        .iter()
+        .flat_map(|s| s.dataset.requests.iter())
+        .collect();
+    let mut report = actuals::report(&actuals::Input {
+        files,
+        requests: &requests,
+        logs_read: sources.iter().map(|s| s.tool.to_owned()).collect(),
+        book: &setup.book,
+        month: options.month,
+        now_ms,
+    })?;
+    let months: std::collections::BTreeSet<&str> =
+        report.rows.iter().map(|r| r.month.as_str()).collect();
+    let mut context = Vec::new();
+    for month in months {
+        let (year, number) = agentmeter_core::budget::parse_month(month).expect("a month of a row");
+        for s in sources {
+            let e = economics::report(&economics::Input {
+                tool: s.tool,
+                dataset: &s.dataset,
+                config: &setup.config,
+                book: &setup.book,
+                year,
+                month: number,
+                now_ms,
+                hit_levels: &[],
+            });
+            context.push(PlanContext {
+                month: month.to_owned(),
+                tool: s.tool.to_owned(),
+                available: e.plans.available,
+                reason: e.plans.reason,
+                meaning: actuals::PLAN_MEANING,
+                declared: e.plans.declared,
+                on_plan_days: e.plans.on_plan_days,
+                outside_plan_days: e.plans.outside_plan_days,
+            });
+        }
+    }
+    report.plan_context = context;
     report.check()?;
     Ok(report)
 }

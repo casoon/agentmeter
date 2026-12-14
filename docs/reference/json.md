@@ -20,6 +20,7 @@ list under it names every field of that object. The tests compare these lists wi
 
 - `schema_version` — layout version of this document.
 - `sources` — one entry per source that has logs (`--tool` limits them); each is reported on its own.
+- `actuals` — only with `--actuals`: paid amounts from your files against the reconstruction, over all sources together (below).
 
 ### `sources[]`
 
@@ -1808,3 +1809,188 @@ Only with `--scenario`; see [Scenarios](../scenarios/). A price scenario is not 
 - `falsified_if` — what would show the hypothesis wrong.
 - `statement` — the hypothesis: tasks like the logged ones could run on the model at the cost shown without a worse result.
 - `test` — the experiment that would test it, with a minimum group size.
+
+### `actuals`
+
+- `files` — the files read, in the order given, each with its hash.
+- `logs_read` — the sources whose logs were read; the reconstruction pools their requests.
+- `month_filter` — the `--month` limit as `YYYY-MM`, or `null` for every month the files hold.
+- `notice` — says what paid and reconstructed amounts are and that they are never added or mixed.
+- `plan_context` — the plan figures of `--economics` for each month of a row and each source, beside the paid amounts and never part of them.
+- `prices` — the price book the reconstruction used.
+- `rows` — one per month, provider and currency of the files, ascending.
+- `tolerance_pct` — a deviation within this share of the paid basis is not called one (uncalibrated).
+
+### `actuals.files[]`
+
+- `bytes` — size of the file.
+- `entries` — entries the file holds.
+- `file` — the file name without its directory.
+- `format` — `agentmeter-actuals` or `anthropic-cost-report`.
+- `sha256` — SHA-256 of the file's bytes: the origin of every paid amount taken from it.
+- `source` — where the figures come from, as the file says (`source`), or the name of the API for a cost report.
+
+### `actuals.prices`
+
+- `as_of` — the day the book was read from its source.
+- `currency` — currency of the book.
+- `snapshot_id` — the snapshot's id, or `null` for the table of `agentmeter.toml`.
+- `source` — where the prices come from.
+
+### `actuals.rows[]`
+
+- `basis` — the amount the reconstruction is set against and how it was derived.
+- `deviation` — the reconstruction against the basis.
+- `models` — per model: the paid lines of the files against the reconstruction of that model.
+- `month` — `YYYY-MM` (UTC).
+- `notes` — what to know about this row, as sentences.
+- `origin` — the files the paid amount comes from.
+- `paid` — what the files state was paid, in total.
+- `paid_items` — usage, discount, fees and tax as their own items.
+- `period` — whole month or the days the files cover.
+- `possible_causes` — hypotheses for a deviation outside the tolerance; empty otherwise or when nothing was compared.
+- `provider` — as the file names it.
+- `reconstructed` — the tokens of the logs for the models of the files, times the price book.
+- `state` — `in_progress` or `complete`.
+
+### `actuals.rows[].period`
+
+- `days_covered` — days the files cover (all of the month for a statement).
+- `days_in_month` — length of the month in days.
+- `whole_month` — `false` for day-level files: the reconstruction then counts only those days.
+
+### `actuals.rows[].paid`
+
+- `amount` — the amount in `currency`, or `null` when it is not determinable; never 0 for a missing figure.
+- `completeness` — `exact`, `lower_bound` or `unknown` (`amount` is `null` exactly then).
+- `currency` — currency code of the amount.
+- `kind` — `paid`: stated in a file, never computed.
+
+### `actuals.rows[].paid_items`
+
+- `discount` — a discount or credit, subtracted from usage.
+- `fees` — fees such as on buying credit.
+- `tax` — tax; agentmeter does not compute any.
+- `usage` — the usage amount before discount, fees and tax.
+
+Each of the four is an object with the fields below, shown for `usage`.
+
+### `actuals.rows[].paid_items.usage`
+
+- `amount` — the amount the file states, or `null`.
+- `currency` — currency code.
+- `reason` — why it is not determinable, or `null`.
+- `state` — `stated` or `not_determinable`.
+
+### `actuals.rows[].origin[]`
+
+- `evidence` — `statement` (figures as the user wrote them) or `api_cost_report` (an API cost report: not an invoice).
+- `file` — file name.
+- `format` — file format.
+- `sha256` — hash of the file.
+- `source` — where the figures come from, as the file says.
+
+### `actuals.rows[].basis`
+
+- `amount` — what the reconstruction is set against, in the currency of the paid amount.
+- `complete` — `false` when an item the basis depends on is not stated: the basis may still hold it.
+- `currency` — currency code.
+- `derived_from` — `lines_with_model` (paid lines that name a model), `usage` (the usage amount of the file), `total_less_stated_items` (the total less the tax and fees the file states, plus a stated discount) or `mixed`.
+- `not_reconstructed` — paid lines without a model (web search, code execution): in `paid`, not in the basis; `null` when there are none.
+- `unknown_items` — `tax`, `fees` or `discount` that the file does not state where the basis depends on them.
+
+### `actuals.rows[].reconstructed`
+
+- `amount` — the reconstruction in the currency of the paid amount, or `null`.
+- `completeness` — `exact`, `lower_bound` (a model, class or modifier without a price) or `unknown`.
+- `currency` — currency code of the paid amount.
+- `fx` — the exchange rate used between the currency of the book and the paid amount, or `null` when none was needed.
+- `kind` — `reconstructed`.
+- `native_amount` — the same figure in the currency of the price book, before any rate.
+- `native_currency` — currency of the price book.
+- `reason` — why `amount` is not determinable (no model named, no rate, no price), or `null`.
+- `requests` — requests of the scope in the covered period.
+- `scope_models` — the model names or `prefix*` patterns of the files; only requests of these models count.
+- `tokens` — the tokens of those requests.
+- `unpriced` — usage without a price; any entry makes the amount a lower bound.
+
+### `actuals.rows[].reconstructed.tokens`
+
+- `cache_read` — cache reads.
+- `cache_write_1h` — cache writes, 1 hour lifetime.
+- `cache_write_5m` — cache writes, 5 minute lifetime.
+- `fresh` — fresh input.
+- `output` — output, thinking included.
+- `requests` — requests.
+
+### `actuals.rows[].reconstructed.fx`
+
+- `date` — date of the rate.
+- `from` — currency of the price book.
+- `origin` — `file` (the `fx` block of a file you gave) or `price_book`.
+- `rate` — units of `to` per unit of `from`.
+- `source` — where the rate comes from.
+- `to` — currency of the paid amount.
+
+### `actuals.rows[].reconstructed.unpriced[]`
+
+- `model` — the model, `(no model name)` where the log has none.
+- `reason` — `no price`, `no price valid on the days of use`, what the entry lacks, or a modifier without a price.
+- `requests` — requests affected.
+
+### `actuals.rows[].models[]`
+
+- `deviation_pct` — reconstruction against the paid lines of this model in percent, or `null`.
+- `model` — the model as the files or the logs name it.
+- `paid` — the paid lines of this model, or `null` when the files hold none.
+- `reconstructed` — the reconstruction of this model.
+- `requests` — its requests in the covered period.
+
+### `actuals.rows[].models[].paid`
+
+- `amount` — the amount in `currency`, or `null` when it is not determinable; never 0 for a missing figure.
+- `completeness` — `exact`, `lower_bound` or `unknown` (`amount` is `null` exactly then).
+- `currency` — currency code of the amount.
+- `kind` — `paid`.
+
+### `actuals.rows[].models[].reconstructed`
+
+- `amount` — the amount in `currency`, or `null` when it is not determinable; never 0 for a missing figure.
+- `completeness` — `exact`, `lower_bound` or `unknown` (`amount` is `null` exactly then).
+- `currency` — currency code of the amount.
+- `kind` — `reconstructed`.
+
+### `actuals.rows[].deviation`
+
+- `compared` — `false` when one side is not determinable; then no figure follows.
+- `completeness` — `exact`, `lower_bound` (the reconstruction is a lower bound) or `unknown`.
+- `currency` — currency code of `difference`.
+- `difference` — reconstruction minus basis, or `null`.
+- `pct` — reconstruction against the basis in percent (negative: the reconstruction is lower), or `null`.
+- `reason` — why nothing was compared, or `null`.
+- `tolerance_pct` — the tolerance.
+- `within_tolerance` — whether `pct` is within the tolerance, or `null`.
+
+### `actuals.rows[].possible_causes[]`
+
+- `cause` — an id such as `tax`, `credit_fee`, `missing_prices`, `logs_incomplete`, `discount_or_credits`, `batch_or_service_tier`, `price_book_too_high`, `timezone`, `other_account`, `exchange_rate`, `month_in_progress`.
+- `falsified_if` — what would show it wrong.
+- `statement` — the hypothesis, worded as a possibility.
+- `test` — how to test it.
+
+### `actuals.plan_context[]`
+
+- `available` — `false` when no `[[plan]]` of this source holds a day of the month; then `reason` says why.
+- `declared` — what you declared for the plan, prorated by day (`declared`); `null` when not available.
+- `meaning` — says that neither this nor the equivalent is a payment.
+- `month` — `YYYY-MM`.
+- `on_plan_days` — the usage of the plan days at list prices (`list_price_equivalent`); `null` when not available.
+- `outside_plan_days` — the usage of days no plan holds (`reconstructed`); `null` when not available.
+- `reason` — why not available, or `null`.
+- `tool` — `claude` or `codex`.
+
+### `actuals.plan_context[].declared`
+
+- `completeness` — `exact`, `lower_bound` or `unknown`.
+- `eur` — the amount in EUR, or `null`.
+- `kind` — `declared`.

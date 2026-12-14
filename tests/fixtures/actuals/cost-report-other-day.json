@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "starting_at": "2026-11-12T00:00:00Z",
+      "ending_at": "2026-11-13T00:00:00Z",
+      "results": [
+        {"amount": "10.0", "cost_type": "tokens", "currency": "USD", "model": "m-main"}
+      ]
+    }
+  ],
+  "has_more": true,
+  "next_page": "page_x"
+}
