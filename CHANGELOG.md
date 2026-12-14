@@ -7,6 +7,8 @@ behaviour.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
 ### Added
 
 - **CLI:** `--subagents` groups agents by the type their log names (`agentType` of the agent's meta file) and shows type and recorded depth per agent; an agent another agent started is assigned to that parent where its log was read. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
