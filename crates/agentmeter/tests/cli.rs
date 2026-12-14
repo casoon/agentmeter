@@ -305,6 +305,11 @@ fn documented_json_fields_equal_the_real_ones() {
             "2026-10",
             "--config",
             fixtures().join("budget/agentmeter.toml").to_str().unwrap(),
+            "--prices",
+            fixtures()
+                .join("prices/snapshot-usd.json")
+                .to_str()
+                .unwrap(),
             "--ai-report",
             "--changed-on",
             "2026-10-01",
@@ -318,7 +323,7 @@ fn documented_json_fields_equal_the_real_ones() {
     assert_eq!(v["schema_version"], 1);
     let documented = documented_fields();
     assert!(
-        documented.len() == 87,
+        documented.len() == 92,
         "the doc lists the objects: {documented:?}"
     );
     for (path, fields) in &documented {
@@ -2409,8 +2414,10 @@ fn daily_files_are_written_on_request_only_and_hold_numbers_only() {
     assert_eq!(v["daily"][0]["days_added"], 1);
     let file = std::fs::read_to_string(store.join("daily/codex.json")).unwrap();
     let f: serde_json::Value = serde_json::from_str(&file).unwrap();
-    assert_eq!(f["schema_version"], 1);
-    let keys: std::collections::BTreeSet<&str> = f["days"]["2026-08-01"]["m-code"]
+    assert_eq!(f["schema_version"], 2);
+    let row = &f["days"]["2026-08-01"][0];
+    assert_eq!(row["model"], "m-code");
+    let keys: std::collections::BTreeSet<&str> = row
         .as_object()
         .unwrap()
         .keys()
@@ -2423,8 +2430,13 @@ fn daily_files_are_written_on_request_only_and_hold_numbers_only() {
             "cache_write_1h",
             "cache_write_5m",
             "fresh",
+            "geo",
+            "model",
             "output",
-            "requests"
+            "prompt_below",
+            "prompt_from",
+            "requests",
+            "speed"
         ]
         .into_iter()
         .collect()
@@ -2466,4 +2478,497 @@ fn daily_files_are_written_on_request_only_and_hold_numbers_only() {
         "{"
     );
     let _ = std::fs::remove_dir_all(store);
+}
+
+// ---- price snapshots ----
+
+fn temp_store(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("agentmeter-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Runs with `claude` logs, an empty Codex home, a private data dir and no real config file.
+fn in_store(store: &Path, claude: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_agentmeter"))
+        .args(args)
+        .env("CLAUDE_CONFIG_DIR", fixtures().join(claude))
+        .env("CODEX_HOME", fixtures().join("does-not-exist"))
+        .env("AGENTMETER_DATA_DIR", store)
+        .env("XDG_CONFIG_HOME", store.join("no-config"))
+        .env("HOME", store)
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap()
+}
+
+fn import_json(store: &Path, file: &Path, extra: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--prices-import", file.to_str().unwrap(), "--json"];
+    args.extend_from_slice(extra);
+    let out = in_store(store, "does-not-exist", &args);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["prices_import"].clone()
+}
+
+const FX: [&str; 7] = [
+    "--retrieved-at",
+    "2026-10-01",
+    "--fx-rate",
+    "0.9",
+    "--fx-date",
+    "2026-10-01",
+    "--fx-source",
+];
+
+fn openrouter_args() -> Vec<&'static str> {
+    let mut a = vec!["--format", "openrouter"];
+    a.extend_from_slice(&FX);
+    a.push("my bank");
+    a
+}
+
+fn tier_budget(store: &Path, prices: &str) -> serde_json::Value {
+    let out = in_store(
+        store,
+        "price-tiers",
+        &[
+            "--budget", "--month", "2026-10", "--prices", prices, "--json",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    v["sources"][0]["budget"].clone()
+}
+
+fn model<'a>(b: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    b["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == name)
+        .unwrap()
+}
+
+#[test]
+fn an_import_writes_one_hashed_snapshot_on_request_and_every_price_names_its_provenance() {
+    let store = temp_store("import");
+    let file = fixtures().join("prices/openrouter.json");
+    // Nothing is written by reading, and a missing snapshot is a bad call.
+    let out = in_store(
+        &store,
+        "price-tiers",
+        &[
+            "--budget",
+            "--month",
+            "2026-10",
+            "--prices",
+            "0123456789abcdef",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!store.join("prices").exists());
+
+    let first = import_json(&store, &file, &openrouter_args());
+    let id = first["snapshot_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (first["written"].clone(), first["entries"].clone()),
+        (true.into(), 3.into())
+    );
+    assert!(first["sha256"].as_str().unwrap().starts_with(&id));
+    // The variant `:free` has no name in the logs and is left out, with its reason.
+    assert_eq!(first["skipped"].as_object().unwrap().len(), 1);
+    let stored: Vec<_> = std::fs::read_dir(store.join("prices")).unwrap().collect();
+    assert_eq!(stored.len(), 1);
+    assert!(store.join(format!("prices/{id}.json")).is_file());
+    // The same file again is the same snapshot: not written twice.
+    let second = import_json(&store, &file, &openrouter_args());
+    assert_eq!(
+        (second["snapshot_id"].clone(), second["written"].clone()),
+        (id.clone().into(), false.into())
+    );
+
+    let b = tier_budget(&store, &id);
+    assert_eq!(b["prices"]["snapshot_id"], id.as_str());
+    assert_eq!(b["prices"]["sha256"], first["sha256"]);
+    assert_eq!(b["prices"]["currency"], "USD");
+    assert_eq!(b["prices"]["fx"]["rate"], 0.9);
+    // 99,999 at 1 and 100,000 + 100,001 at the tier rate of 5 (USD per million), times 0.9.
+    let tier = model(&b, "m-tier");
+    assert_eq!(tier["eur"], 0.99);
+    let lines = tier["lines"].as_array().unwrap();
+    let at_tier = lines
+        .iter()
+        .find(|l| l["tier_min_prompt_tokens"] == 100_000)
+        .unwrap();
+    let below = lines
+        .iter()
+        .find(|l| l["tier_min_prompt_tokens"].is_null())
+        .unwrap();
+    assert_eq!(
+        (
+            at_tier["tokens"]["requests"].clone(),
+            below["tokens"]["requests"].clone()
+        ),
+        (2.into(), 1.into())
+    );
+    for price in [&tier["price"], &at_tier["price"]] {
+        assert_eq!(price["origin"], "openrouter_api");
+        assert_eq!(price["quality"], "aggregator");
+        assert_eq!(price["retrieved_at"], "2026-10-01");
+        assert!(price["valid_from"].is_null() && price["valid_to"].is_null());
+        assert_eq!(price["valid_status"], "unknown");
+    }
+    assert_eq!(b["prices"]["validity_unknown"], true);
+    // Fast mode has no modifier in an OpenRouter list: priced at the standard rate, a lower bound.
+    assert_eq!(b["estimate"]["lower_bound"], true);
+    assert!(
+        b["estimate"]["unpriced"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| {
+                u["model"] == "m-fast" && u["reason"].as_str().unwrap().contains("speed fast")
+            })
+    );
+    // The snapshot file can be named by path as well.
+    let by_path = tier_budget(
+        &store,
+        store.join(format!("prices/{id}.json")).to_str().unwrap(),
+    );
+    assert_eq!(by_path["prices"]["snapshot_id"], id.as_str());
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn a_hand_written_snapshot_prices_fast_mode_by_its_table_and_says_so() {
+    let store = temp_store("fast");
+    let p = import_json(
+        &store,
+        &fixtures().join("prices/handwritten.json"),
+        &["--format", "agentmeter"],
+    );
+    let b = tier_budget(&store, p["snapshot_id"].as_str().unwrap());
+    // m-fast: 1M in + 1M out at 4 / 20, once standard (24) and once fast (2 x 24).
+    let fast = model(&b, "m-fast");
+    assert_eq!(fast["eur"], 72.0);
+    let line = fast["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["speed"] == "fast")
+        .unwrap();
+    assert_eq!(
+        (line["multiplier"].clone(), line["eur"].clone()),
+        (2.0.into(), 48.0.into())
+    );
+    assert_eq!(fast["price"]["valid_status"], "in_window");
+    assert_eq!(fast["price"]["valid_from"], "2026-10-01");
+    assert_eq!(model(&b, "m-tier")["eur"], 1.1);
+    assert_eq!(b["estimate"]["eur"], 73.1);
+    assert_eq!(b["estimate"]["lower_bound"], false);
+    let text = in_store(
+        &store,
+        "price-tiers",
+        &[
+            "--budget",
+            "--month",
+            "2026-10",
+            "--prices",
+            p["snapshot_id"].as_str().unwrap(),
+        ],
+    );
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("speed fast, x2") && text.contains("prompts from 100,000 tokens"));
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn the_same_logs_and_snapshot_give_byte_identical_json_in_two_directories() {
+    let (a, b) = (temp_store("same-a"), temp_store("same-b"));
+    let file = fixtures().join("prices/openrouter.json");
+    let id = import_json(&a, &file, &openrouter_args())["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    std::fs::create_dir_all(b.join("prices")).unwrap();
+    std::fs::copy(
+        a.join(format!("prices/{id}.json")),
+        b.join(format!("prices/{id}.json")),
+    )
+    .unwrap();
+    let args = [
+        "--budget",
+        "--month",
+        "2026-10",
+        "--prices",
+        id.as_str(),
+        "--json",
+    ];
+    let (x, y) = (
+        in_store(&a, "price-tiers", &args),
+        in_store(&b, "price-tiers", &args),
+    );
+    assert!(x.status.success() && y.status.success());
+    assert_eq!(x.stdout, y.stdout);
+    let _ = std::fs::remove_dir_all(a);
+    let _ = std::fs::remove_dir_all(b);
+}
+
+#[test]
+fn one_changed_price_is_another_snapshot_and_the_diff_names_both_hashes() {
+    let store = temp_store("diff");
+    let original = fixtures().join("prices/openrouter.json");
+    let text = std::fs::read_to_string(&original).unwrap();
+    assert!(text.contains("\"prompt\": \"0.000004\""));
+    std::fs::create_dir_all(&store).unwrap();
+    let changed = store.join("changed.json");
+    std::fs::write(
+        &changed,
+        text.replace("\"prompt\": \"0.000004\"", "\"prompt\": \"0.0000041\""),
+    )
+    .unwrap();
+    let a = import_json(&store, &original, &openrouter_args());
+    let b = import_json(&store, &changed, &openrouter_args());
+    assert_ne!(a["snapshot_id"], b["snapshot_id"]);
+    let (ia, ib) = (
+        a["snapshot_id"].as_str().unwrap(),
+        b["snapshot_id"].as_str().unwrap(),
+    );
+    let out = in_store(
+        &store,
+        "does-not-exist",
+        &["--prices-diff", ia, ib, "--json"],
+    );
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let d = &v["prices_diff"];
+    assert_eq!(
+        (d["a"]["sha256"].clone(), d["b"]["sha256"].clone()),
+        (a["sha256"].clone(), b["sha256"].clone())
+    );
+    assert_eq!(d["identical"], false);
+    let changes = d["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0]["entry"].clone(), changes[0]["field"].clone()),
+        ("m-fast".into(), "rates.input".into())
+    );
+    assert_eq!(
+        (changes[0]["from"].clone(), changes[0]["to"].clone()),
+        (4.0.into(), 4.1.into())
+    );
+    let text = in_store(&store, "does-not-exist", &["--prices-diff", ia, ib]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains(ia) && text.contains(ib) && text.contains("rates.input"));
+    let same = in_store(&store, "does-not-exist", &["--prices-diff", ia, ia]);
+    assert!(
+        String::from_utf8(same.stdout)
+            .unwrap()
+            .contains("identical")
+    );
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn a_snapshot_changed_after_it_was_written_is_refused() {
+    let store = temp_store("tamper");
+    let p = import_json(
+        &store,
+        &fixtures().join("prices/handwritten.json"),
+        &["--format", "agentmeter"],
+    );
+    let id = p["snapshot_id"].as_str().unwrap();
+    let path = store.join(format!("prices/{id}.json"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"input\": 4.0"));
+    std::fs::write(&path, text.replace("\"input\": 4.0", "\"input\": 3.0")).unwrap();
+    let out = in_store(
+        &store,
+        "price-tiers",
+        &["--budget", "--month", "2026-10", "--prices", id],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("does not match its hash")
+    );
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn the_daily_file_keeps_prompt_size_speed_and_region_and_gives_the_logs_figure_back() {
+    let store = temp_store("daily2");
+    let p = import_json(
+        &store,
+        &fixtures().join("prices/handwritten.json"),
+        &["--format", "agentmeter"],
+    );
+    let id = p["snapshot_id"].as_str().unwrap();
+    let from_logs = tier_budget(&store, id);
+    let out = in_store(&store, "price-tiers", &["--save-daily"]);
+    assert!(out.status.success());
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("daily/claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["schema_version"], 2);
+    let rows = file["days"]["2026-10-02"].as_array().unwrap();
+    let tier_rows: Vec<_> = rows.iter().filter(|r| r["model"] == "m-tier").collect();
+    // 99,999 sits below the 100k boundary of the ladder, 100,000 and 100,001 at or above it.
+    assert_eq!(tier_rows.len(), 2);
+    let above = tier_rows
+        .iter()
+        .find(|r| r["prompt_from"] == 100_000)
+        .unwrap();
+    assert_eq!(
+        (above["requests"].clone(), above["prompt_below"].clone()),
+        (2.into(), 200_000.into())
+    );
+    assert!(rows.iter().any(|r| r["speed"] == "fast"));
+    // Another month's logs are what is left: the day comes from the daily file alone.
+    let out = in_store(
+        &store,
+        "epoch-current",
+        &["--budget", "--month", "2026-10", "--prices", id, "--json"],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let from_file = &v["sources"][0]["budget"];
+    assert_eq!(from_file["coverage"]["days_from_daily_file"], 1);
+    for name in ["m-tier", "m-fast"] {
+        assert_eq!(
+            model(from_file, name)["eur"],
+            model(&from_logs, name)["eur"],
+            "{name}"
+        );
+    }
+    // A version 1 file has no prompt sizes: a tiered model is then a lower bound, not a guess.
+    let v1 = r#"{"schema_version":1,"tool":"claude","updated":"x","days":{"2026-10-02":{"m-tier":
+        {"requests":1,"fresh":200000,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"output":0}}}}"#;
+    std::fs::write(store.join("daily/claude.json"), v1).unwrap();
+    let out = in_store(
+        &store,
+        "epoch-current",
+        &["--budget", "--month", "2026-10", "--prices", id, "--json"],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let old = &v["sources"][0]["budget"];
+    assert_eq!(old["estimate"]["lower_bound"], true);
+    assert_eq!(model(old, "m-tier")["lines"][0]["tier_unknown"], true);
+    assert!(
+        old["estimate"]["unpriced"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| {
+                u["model"] == "m-tier"
+                    && u["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("prompt size unknown")
+            })
+    );
+    // Saving again upgrades the day to version 2 with sizes, as the logs still hold it.
+    assert!(
+        in_store(&store, "price-tiers", &["--save-daily"])
+            .status
+            .success()
+    );
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("daily/claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["schema_version"], 2);
+    let _ = std::fs::remove_dir_all(store);
+}
+
+#[test]
+fn the_table_of_agentmeter_toml_still_works_and_shows_its_provenance() {
+    let config = fixtures().join("budget/agentmeter.toml");
+    let v = json(
+        "epoch-current",
+        &[
+            "--budget",
+            "--month",
+            "2026-10",
+            "--config",
+            config.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let b = &v["budget"];
+    assert!(b["prices"]["snapshot_id"].is_null() && b["prices"]["sha256"].is_null());
+    assert_eq!(b["prices"]["currency"], "EUR");
+    let large = model(b, "m-large");
+    assert_eq!(large["price"]["origin"], "manual");
+    assert_eq!(large["price"]["quality"], "listed");
+    assert_eq!(large["price"]["retrieved_at"], large["price"]["as_of"]);
+    assert_eq!(large["price"]["valid_status"], "unknown");
+}
+
+#[test]
+fn the_main_binary_pulls_in_no_http_or_tls_crate() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let out = Command::new(cargo)
+        .args([
+            "tree",
+            "-p",
+            "agentmeter",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--offline",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let names: std::collections::BTreeSet<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(
+        names.contains("agentmeter-core"),
+        "cargo tree lists the crates: {text}"
+    );
+    for banned in [
+        "reqwest",
+        "hyper",
+        "hyper-util",
+        "ureq",
+        "curl",
+        "curl-sys",
+        "isahc",
+        "attohttpc",
+        "minreq",
+        "surf",
+        "h2",
+        "http",
+        "rustls",
+        "native-tls",
+        "openssl",
+        "openssl-sys",
+        "tokio",
+        "tokio-rustls",
+        "webpki",
+        "webpki-roots",
+        "security-framework",
+    ] {
+        assert!(
+            !names.contains(banned),
+            "{banned} is in the dependency tree"
+        );
+    }
 }

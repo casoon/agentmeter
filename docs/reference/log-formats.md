@@ -31,7 +31,8 @@ Location: `~/.claude/projects/<project>/<session>.jsonl`, sub-agents in `subagen
   `cache-rebuild` lists them next to a rebuild's cause without changing it.
 - `usage.speed` (`standard`), `usage.inference_geo` (`global`, `not_available`) and
   `usage.server_tool_use.web_search_requests` are read and counted per request, as the log writes
-  them; no price depends on them yet. Checked on one author's logs on 2026-12-14 (781,894 usage
+  them; `--budget` applies a price modifier for `speed` or `inference_geo` only where the price
+  snapshot names one for that label (`web_search_requests` is not priced). Checked on one author's logs on 2026-12-14 (781,894 usage
   lines): `speed` and `inference_geo` on about 90 %, only `standard` and `global` or
   `not_available`; `web_search_requests` always 0. Fast mode and regional inference therefore have
   not been seen in a real log, and what their values look like there is not verified.

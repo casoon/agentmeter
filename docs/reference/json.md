@@ -74,8 +74,8 @@ list under it names every field of that object. The tests compare these lists wi
 - `cost_state_sessions` — Claude Code: sessions with at least one `cost-state` line.
 - `cost_state_sessions_unknown_model_cost` — Claude Code: sessions whose `cost-state` says the tool has no price for a model (`hasUnknownModelCost`); its estimate is then incomplete.
 - `tool_estimated_cost` — Claude Code: the cost the tool itself wrote into the log, from the last `cost-state` of each session, or `null` when there is none. `label` is always `estimated by the tool`, `usd` the sum and `by_model` the same by the log's model name. The tool computes it locally at list price: an estimate, not a bill, never added to a figure agentmeter calculates.
-- `request_speeds` — Claude Code: requests by `usage.speed` as the log writes it (`standard`, ...), with a count; requests without the field are not counted. Counted only; no price depends on it.
-- `request_inference_geos` — Claude Code: requests by `usage.inference_geo` as the log writes it (`global`, `not_available`, ...), with a count. Counted only.
+- `request_speeds` — Claude Code: requests by `usage.speed` as the log writes it (`standard`, ...), with a count; requests without the field are not counted. `--budget` applies a price modifier for a value only where the price snapshot names one.
+- `request_inference_geos` — Claude Code: requests by `usage.inference_geo` as the log writes it (`global`, `not_available`, ...), with a count. `--budget` applies a price modifier for a value only where the price snapshot names one.
 - `web_search_requests` — Claude Code: web searches over all requests (`usage.server_tool_use.web_search_requests`). Counted only, not priced.
 - `usage_delta_mismatches` — Codex: events whose change of the running total differs from the event's own value.
 - `placeholder_version_entries` — entries with the placeholder version `0.0.0`.
@@ -827,11 +827,13 @@ CLI has no setting that deletes session files by age (checked 2026-11: `history.
 
 ### `sources[].budget`
 
-Only with `--budget`; see [Budget](../budget/) for the table and the rules. Three things stay apart
-here and are never added: `declared` (what you state in `agentmeter.toml`), `estimate` (the tokens
-in the logs priced with your table) and, not present at all, a subscription's quota or an
-invoice, which are not stored locally. Money is in EUR as the table gives it; amounts are rounded
-to 4 decimals. A price that is missing is `null` or makes a figure a lower bound, never 0.
+Only with `--budget`; see [Budget](../budget/) for the price table, price snapshots and the rules.
+Three things stay apart here and are never added: `declared` (what you state in `agentmeter.toml`),
+`estimate` (the tokens in the logs priced with your table or snapshot) and, not present at all, a
+subscription's quota or an invoice, which are not stored locally. Money is in EUR; a snapshot in
+another currency is converted with the exchange rate it carries. Amounts are rounded to 4
+decimals. A price that is missing is `null` or makes a figure a lower bound, never 0. With the
+same logs and the same snapshot (`prices.snapshot_id`) the output is the same, byte for byte.
 
 - `month` — the month, `YYYY-MM` (UTC).
 - `state` — `in_progress` or `complete`.
@@ -862,12 +864,18 @@ to 4 decimals. A price that is missing is `null` or makes a figure a lower bound
 - `eur` — the priced part of the usage; `null` when nothing could be priced.
 - `lower_bound` — `true` when some usage has no price, so `eur` is at least this much.
 - `unpriced` — the usage that could not be priced fully.
+- `native` — `eur` in the currency of the price table, or `null` when that is EUR or nothing could be priced.
 
 ### `sources[].budget.estimate.unpriced[]`
 
 - `model` — the model, `(no model name)` where the log has none.
 - `requests` — its requests in the month.
-- `reason` — `no price` (no table entry matches) or `no price for` and the token kinds the entry lacks.
+- `reason` — why: `no price` (no entry matches), `no price valid on the days of use` (entries match, none holds on those days), `no price for` and the token kinds the entry lacks, `prompt size unknown` (the entry has prompt-size tiers and the day was stored without sizes: priced at the base rates), `no price modifier for` a `speed` or region the entry does not cover (priced at the standard rates), or `no exchange rate` into EUR. Any of them makes the figure a lower bound.
+
+### `sources[].budget.estimate.native`
+
+- `currency` — the currency of the price table, e.g. `USD`.
+- `amount` — the same figure before the exchange rate.
 
 ### `sources[].budget.against_declared`
 
@@ -900,11 +908,25 @@ Only for a month in progress with at least 3 days passed (uncalibrated).
 
 ### `sources[].budget.prices`
 
-- `as_of` — the date of the table as you wrote it.
-- `source` — where you got the prices, as you wrote it.
+- `as_of` — the day the table was read from its source: the date you wrote in `agentmeter.toml`, or `retrieved_at` of the snapshot.
+- `source` — where the prices are from, in words, as written in the table or snapshot.
 - `age_days` — days between `as_of` and today.
 - `stale_after_days` — `90` (uncalibrated).
 - `stale` — the table, or a price entry used this month, is older than that or dated in the future.
+- `snapshot_id` — the price snapshot the prices come from (the start of its SHA-256), or `null` for the table of `agentmeter.toml`.
+- `sha256` — the full SHA-256 of the snapshot's content, or `null`.
+- `currency` — the currency of the price table: `EUR` for `agentmeter.toml`, the snapshot's own otherwise.
+- `fx` — the exchange rate into EUR the snapshot carries, or `null`.
+- `validity_unknown` — `true` when a price used here names no validity window: it is the price of the day it was read, not necessarily of the day of use.
+
+### `sources[].budget.prices.fx`
+
+- `from` — the snapshot currency.
+- `to` — `EUR`.
+- `rate` — EUR for one unit of `from`.
+- `date` — the day of the rate.
+- `source` — where the rate is from, in words.
+- `kind` — `user` (you stated it) or `ecb_reference`.
 
 ### `sources[].budget.coverage`
 
@@ -921,15 +943,55 @@ Only for a month in progress with at least 3 days passed (uncalibrated).
 - `model` — the model, `(no model name)` where the log has none.
 - `tokens` — as `sources[].budget.tokens`.
 - `total_tokens` — sum of the token kinds.
-- `price` — the table entry used, or `null` when none matches.
-- `eur` — the priced part of this model; `null` without an entry.
+- `price` — the entry that priced most of the tokens, or `null` when none matches.
+- `eur` — the priced part of this model; `null` when no token kind could be priced.
+- `lines` — every way the tokens were priced: per entry, `speed`, region and prompt tier, most tokens first.
+
+### `sources[].budget.models[].lines[]`
+
+- `speed` — `speed` of the log for these tokens (`standard`, `fast`, ...); `null` where the log says nothing.
+- `geo` — `inference_geo` of the log; `null` where it says nothing.
+- `tier_min_prompt_tokens` — `min_prompt_tokens` of the prompt tier whose rates were used; `null` for the base rates.
+- `tier_unknown` — `true` when the entry has prompt tiers and the prompt size of these tokens is not known (a day from a daily file of version 1): the base rates were used and the figure is a lower bound.
+- `multiplier` — the product of the price modifiers (fast mode, region) that applied; `1` without any.
+- `tokens` — as `sources[].budget.tokens`.
+- `price` — the entry used, as in `sources[].budget.models[].price`; `null` when none was valid.
+- `eur` — the priced part of these tokens; `null` when no token kind could be priced.
+
+### `sources[].budget.models[].lines[].tokens`
+
+- `requests` — as in `sources[].budget.tokens`.
+- `fresh` — as in `sources[].budget.tokens`.
+- `cache_read` — as in `sources[].budget.tokens`.
+- `cache_write_5m` — as in `sources[].budget.tokens`.
+- `cache_write_1h` — as in `sources[].budget.tokens`.
+- `output` — as in `sources[].budget.tokens`.
+
+### `sources[].budget.models[].lines[].price`
+
+- `entry` — as in `sources[].budget.models[].price`.
+- `as_of` — as above.
+- `source` — as above.
+- `age_days` — as above.
+- `origin` — as above.
+- `quality` — as above.
+- `retrieved_at` — as above.
+- `valid_from` — as above.
+- `valid_to` — as above.
+- `valid_status` — as above.
 
 ### `sources[].budget.models[].price`
 
 - `entry` — the `model` of the entry, which may end in `*`.
-- `as_of` — the date of the entry (its own, else the table's).
+- `as_of` — the day the price was read from its source (its own date, else the table's); the same value as `retrieved_at`, kept under its first name.
 - `source` — the source of the entry (its own, else the table's).
 - `age_days` — days between `as_of` and today.
+- `origin` — where the price came into the file: `manual`, `provider_page`, `openrouter_api`, `litellm_json` or `derived`. The table of `agentmeter.toml` is `manual`.
+- `quality` — `listed` (as the source lists it), `aggregator` (a third party; may differ from the provider), `derived` (computed from a factor) or `assumed` (your own assumption).
+- `retrieved_at` — the day the price was read from its source.
+- `valid_from` — the first day the source says the price holds, or `null`: unknown, not unlimited.
+- `valid_to` — the last day, or `null`.
+- `valid_status` — `in_window` (the day of use lies in the window the entry names) or `unknown` (it names none; the price is that of the day it was read).
 
 ### `sources[].budget.models[].tokens`
 
@@ -1113,3 +1175,18 @@ An object with `schema_version` and `daily`, one entry per source: `tool` and `w
 `written` `true` also `file`, `days_added`, `days_updated`, `days_kept` (days where the stored
 version had at least as many requests) and `days_stored`; with `false` a `reason`. The file itself
 is described under [Budget](../budget/).
+
+## `--prices-import --json`
+
+An object with `schema_version` and `prices_import`: `snapshot_id`, `sha256`, `file`, `written`
+(`false` when the same snapshot was already stored), `entries` (models taken), `currency`,
+`skipped` (reason to count; models left out) and `cache_write_not_mapped` (models whose cache write
+price was not taken because the source does not name its lifetime). `--format agentmeter` has no
+`skipped`. See [Price snapshots](../prices/).
+
+## `--prices-diff --json`
+
+An object with `schema_version` and `prices_diff`: `a` and `b` (each `snapshot_id` and `sha256`),
+`identical` and `changes`, one per difference with `entry` (the model, or `model@from..to` for an
+entry with a validity window, or `(snapshot)` for the table's own fields), `field` (e.g.
+`rates.input`; `(entry)` for an entry only one side has), `from` and `to` (`null` when absent).

@@ -28,7 +28,7 @@ pub struct Request {
     /// `reasoning_output_tokens`); `None` when the line does not record it.
     pub thinking: Option<u64>,
     /// `speed` of the usage as the log writes it (`standard`, `fast`, ...); `None` when absent.
-    /// Read and counted only; no price depends on it yet.
+    /// Prices apply a modifier for it only where the price book names one.
     pub speed: Option<String>,
     /// `inference_geo` of the usage as the log writes it (`global`, `not_available`, ...).
     pub inference_geo: Option<String>,

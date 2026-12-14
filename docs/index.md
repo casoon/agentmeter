@@ -37,6 +37,9 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--budget`, `--save-daily`: the month's usage priced with a price table you write
   (`agentmeter.toml`), as an estimate with rate and projection, and daily token counts kept so
   the figures survive the deletion of old logs. See [Budget](reference/budget/).
+- `--prices-import`, `--prices`, `--prices-diff`: price snapshots from a file you downloaded, named
+  by hash, so every price in a report shows its origin, date and validity. See
+  [Price snapshots](reference/prices/).
 - `--tool-calls`: repeated reads of the same file area, identical failed calls, very large outputs.
 - `--instructions <dir>`: the instruction files that apply to a directory, with size and load state.
 - `--skills`: installed Claude Code skills that were called, and those that were not observed.

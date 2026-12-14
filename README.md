@@ -126,6 +126,8 @@ agentmeter --compaction-settings # also compare today's autoCompactWindow with t
 agentmeter --retention         # also read cleanupPeriodDays and compare it with the oldest request (see below)
 agentmeter --budget            # the month priced with your own price table: estimate, rate, projection (see below)
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
+agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
+agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
 agentmeter --tool-calls        # also read tool calls: repeated reads/failures, large outputs (see below)
 agentmeter --instructions .  # the instruction files that apply to a directory (see below)
 agentmeter --skills            # skills called and not observed, with their share of the skill list (see below)
@@ -259,9 +261,19 @@ API budget, otherwise a list-price equivalent) and what is not available locally
 quota, an invoice). A model without a price is never counted as 0: the figure becomes "at least" or
 unknown. The file format is in [docs/reference/budget.md](docs/reference/budget.md).
 
+Prices can also come from a **price snapshot**: `--prices-import <file> --format openrouter|litellm|agentmeter`
+reads a model list or price file you downloaded yourself (two `curl` lines in
+[docs/reference/prices.md](docs/reference/prices.md)) and writes an unchangeable snapshot named by
+the start of its SHA-256; `--budget --prices <id>` then prices the month with it, per prompt-size
+tier (Haiku 5.5 above 100,000 tokens), fast mode and region where the snapshot says so. Every price
+in the report carries its origin, quality, retrieval date and validity window (`null` is unknown, a
+price without a window is the price of the day it was read), and the same logs with the same
+snapshot give the same JSON. The program has no network code; `--prices-diff <a> <b>` names the
+hashes of two snapshots and what differs.
+
 Claude Code deletes old transcripts, which would shrink a month that began before that.
-`--save-daily` writes the token counts per UTC day and model (numbers only: no project, session or
-text) to `<data dir>/daily/<tool>.json`, merged per day; only it writes, `--budget` reads and says
+`--save-daily` writes the token counts per UTC day, model, speed, region and prompt-size range
+(numbers only: no project, session or text) to `<data dir>/daily/<tool>.json`, merged per day; only it writes, `--budget` reads and says
 how many days came from the file.
 
 ## Before and after a change: `--changed-on <date>`
@@ -373,7 +385,7 @@ data, never as instructions. It calls no model and changes nothing; the size is 
 
 ## Privacy
 
-Read-only, no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
+Read-only apart from what you ask to be written (`--capture`, `--save-daily`, `--prices-import`), no network, no telemetry; `--tool-calls` and `--skills` open message content for call ids, paths, command fingerprints, skill names and result sizes (see above); `--probe` is the one exception that starts another program
 (`claude`, see above). The log files contain prompt and tool text, so they are
 read in full, but agentmeter extracts only usage metadata (token counts, timestamps, model,
 session and project ids, compaction events, the thinking tokens of a response, the reason the log

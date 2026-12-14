@@ -18,6 +18,8 @@ pub mod instructions;
 pub mod limits;
 pub mod minitoml;
 pub mod model;
+pub mod price_snapshot;
+pub mod prices;
 pub mod report;
 pub mod skills;
 pub mod subagents;

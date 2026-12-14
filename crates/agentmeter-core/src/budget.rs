@@ -10,9 +10,12 @@
 //! This module has no I/O. The price table is the user's; nothing is bundled, so nothing can go
 //! quietly out of date: every price carries its own source and date, and old ones are flagged.
 
-use crate::daily::{Days, Tokens, aggregate, day_requests};
+use crate::daily::{Bucket, Days, Tokens, aggregate_with, day_requests};
 use crate::minitoml::{self, Table, Value};
 use crate::model::Request;
+use crate::prices::{
+    CacheFactors, Entry, Found, Fx, PriceBook, Rates, TierUse, Validity, price, tier_for,
+};
 use crate::time::{DAY_MS, format_day, parse_date_ms};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -74,6 +77,8 @@ struct Factors {
 pub struct Config {
     pub as_of: String,
     pub source: String,
+    /// The file has a `[prices]` table; without one the prices must come from a snapshot.
+    pub has_table: bool,
     factors: Factors,
     pub prices: Vec<PriceEntry>,
     /// Budget by tool name (`claude`, `codex`).
@@ -123,6 +128,12 @@ fn required<T>(value: Option<T>, key: &str, place: &str) -> Result<T, String> {
 /// Reads `agentmeter.toml`. Unknown tables and keys are errors: a typo must not silently turn a
 /// price or a budget off.
 pub fn parse_config(input: &str) -> Result<Config, String> {
+    parse_config_with(input, true)
+}
+
+/// As [`parse_config`]; with `require_prices` false the file may lack `[prices]` (the prices come
+/// from a snapshot then), but one that is there is still checked.
+pub fn parse_config_with(input: &str, require_prices: bool) -> Result<Config, String> {
     let doc = minitoml::parse(input)?;
     if let Some(k) = doc.root.keys().next() {
         return Err(format!("`{k}` is outside a table"));
@@ -140,10 +151,23 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
             "unknown table [[{name}]] (known: [[prices.model]])"
         ));
     }
-    let prices = doc
-        .tables
-        .get("prices")
-        .ok_or("[prices] is required: it names where the prices come from and from when")?;
+    let empty = Table::new();
+    if !require_prices
+        && !doc.tables.contains_key("prices")
+        && doc.arrays.contains_key("prices.model")
+    {
+        return Err("[[prices.model]] needs a [prices] table with `as_of` and `source`".into());
+    }
+    let prices = match doc.tables.get("prices") {
+        Some(table) => table,
+        None if require_prices => {
+            return Err(
+                "[prices] is required: it names where the prices come from and from when".into(),
+            );
+        }
+        None => &empty,
+    };
+    let has_table = doc.tables.contains_key("prices");
     check_keys(
         prices,
         &[
@@ -155,8 +179,14 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
         ],
         "[prices]",
     )?;
-    let as_of = required(date(prices, "as_of", "[prices]")?, "as_of", "[prices]")?;
-    let source = required(text(prices, "source", "[prices]")?, "source", "[prices]")?;
+    let (as_of, source) = if has_table {
+        (
+            required(date(prices, "as_of", "[prices]")?, "as_of", "[prices]")?,
+            required(text(prices, "source", "[prices]")?, "source", "[prices]")?,
+        )
+    } else {
+        (String::new(), String::new())
+    };
     let factors = Factors {
         cache_read: number(prices, "cache_read_factor", "[prices]")?,
         cache_write_5m: number(prices, "cache_write_5m_factor", "[prices]")?,
@@ -224,6 +254,7 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
     Ok(Config {
         as_of,
         source,
+        has_table,
         factors,
         prices: entries,
         budgets,
@@ -231,55 +262,45 @@ pub fn parse_config(input: &str) -> Result<Config, String> {
 }
 
 impl Config {
-    /// The entry for `model`: an exact name first, else the longest `prefix*` that matches.
-    pub fn price_for(&self, model: &str) -> Option<&PriceEntry> {
-        self.prices.iter().find(|e| e.model == model).or_else(|| {
-            self.prices
+    /// The price table of the file as a [`PriceBook`]: EUR per million tokens, every entry
+    /// `manual` and `listed`, valid for no stated window, cache factors as the table gives them.
+    pub fn price_book(&self) -> PriceBook {
+        let factors = CacheFactors {
+            cache_read: self.factors.cache_read,
+            cache_write_5m: self.factors.cache_write_5m,
+            cache_write_1h: self.factors.cache_write_1h,
+        };
+        PriceBook {
+            snapshot_id: None,
+            sha256: None,
+            retrieved_at: self.as_of.clone(),
+            source: self.source.clone(),
+            currency: "EUR".to_owned(),
+            fx: None,
+            entries: self
+                .prices
                 .iter()
-                .filter(|e| {
-                    e.model
-                        .strip_suffix('*')
-                        .is_some_and(|p| model.starts_with(p))
+                .map(|e| Entry {
+                    model: e.model.clone(),
+                    origin: "manual".to_owned(),
+                    quality: "listed".to_owned(),
+                    source: Some(e.source.clone()),
+                    retrieved_at: e.as_of.clone(),
+                    valid_from: None,
+                    valid_to: None,
+                    rates: Rates {
+                        input: Some(e.input),
+                        output: Some(e.output),
+                        cache_read: e.cache_read,
+                        cache_write_5m: e.cache_write_5m,
+                        cache_write_1h: e.cache_write_1h,
+                    },
+                    cache_factors: factors.clone(),
+                    tiers: Vec::new(),
+                    modifiers: Vec::new(),
                 })
-                .max_by_key(|e| e.model.len())
-        })
-    }
-
-    /// Cost of `tokens` at `entry`, and the token kinds that have tokens but no price.
-    fn cost(&self, entry: &PriceEntry, tokens: &Tokens) -> (f64, Vec<&'static str>) {
-        let f = &self.factors;
-        let from_factor = |factor: Option<f64>| factor.map(|x| x * entry.input);
-        let parts = [
-            ("input", tokens.fresh, Some(entry.input)),
-            ("output", tokens.output, Some(entry.output)),
-            (
-                "cache read",
-                tokens.cache_read,
-                entry.cache_read.or(from_factor(f.cache_read)),
-            ),
-            (
-                "cache write 5m",
-                tokens.cache_write_5m,
-                entry.cache_write_5m.or(from_factor(f.cache_write_5m)),
-            ),
-            (
-                "cache write 1h",
-                tokens.cache_write_1h,
-                entry.cache_write_1h.or(from_factor(f.cache_write_1h)),
-            ),
-        ];
-        let mut eur = 0.0;
-        let mut missing = Vec::new();
-        for (name, count, price) in parts {
-            if count == 0 {
-                continue;
-            }
-            match price {
-                Some(p) => eur += count as f64 * p / 1_000_000.0,
-                None => missing.push(name),
-            }
+                .collect(),
         }
-        (eur, missing)
     }
 }
 
@@ -306,7 +327,9 @@ fn month_start_ms(year: i64, month: i64) -> i64 {
 pub struct Input<'a> {
     pub tool: &'a str,
     pub requests: &'a [Request],
+    /// The budgets of the user; the prices come from `book`.
     pub config: &'a Config,
+    pub book: &'a PriceBook,
     pub year: i64,
     pub month: i64,
     pub now_ms: i64,
@@ -328,8 +351,15 @@ pub struct Declared {
 pub struct Unpriced {
     pub model: String,
     pub requests: u64,
-    /// `no price` (no entry matches), or the token kinds the entry has no price for.
+    /// `no price` (no entry matches), or what the entry lacks for these requests.
     pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Native {
+    pub currency: String,
+    /// The same figure in the currency of the price table, before the exchange rate.
+    pub amount: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -343,14 +373,47 @@ pub struct Estimate {
     /// Some usage has no price: `eur` is at least this much.
     pub lower_bound: bool,
     pub unpriced: Vec<Unpriced>,
+    /// `eur` in the currency of the price table when that is not EUR.
+    pub native: Option<Native>,
 }
 
+/// A price entry as it was used, with where it comes from and what the source says about when it
+/// holds.
 #[derive(Debug, Serialize)]
 pub struct PriceRef {
     pub entry: String,
+    /// The day the price was read from its source (`retrieved_at`); kept under its first name.
     pub as_of: String,
     pub source: String,
     pub age_days: i64,
+    pub origin: String,
+    pub quality: String,
+    pub retrieved_at: String,
+    /// First and last day the source says the price holds; `null` is unknown, not unlimited.
+    pub valid_from: Option<String>,
+    pub valid_to: Option<String>,
+    /// `in_window` (the day of use is inside the window the entry names) or `unknown` (the entry
+    /// names none: the price is from the day it was read, not from the day of use).
+    pub valid_status: Validity,
+}
+
+/// Tokens of one model priced the same way: same entry, prompt tier, speed and region.
+#[derive(Debug, Serialize)]
+pub struct Line {
+    /// `speed` of the log; `null` where it says nothing.
+    pub speed: Option<String>,
+    /// `inference_geo` of the log.
+    pub geo: Option<String>,
+    /// `min_prompt_tokens` of the tier whose rates were used; `null` for the base rates.
+    pub tier_min_prompt_tokens: Option<u64>,
+    /// The entry has prompt-size tiers and these tokens come from a day stored without sizes: the
+    /// base rates were used and the figure is a lower bound.
+    pub tier_unknown: bool,
+    /// The product of the price modifiers (fast mode, region) that applied; 1 without any.
+    pub multiplier: f64,
+    pub tokens: Tokens,
+    pub price: Option<PriceRef>,
+    pub eur: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -358,12 +421,15 @@ pub struct ModelRow {
     pub model: String,
     pub tokens: Tokens,
     pub total_tokens: u64,
+    /// The entry that priced most of the tokens; `lines` list every way they were priced.
     pub price: Option<PriceRef>,
     pub eur: Option<f64>,
+    pub lines: Vec<Line>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Prices {
+    /// The day the table was read from its source.
     pub as_of: String,
     pub source: String,
     pub age_days: i64,
@@ -371,6 +437,17 @@ pub struct Prices {
     /// The table or a price used for this month is older than `stale_after_days` or dated in the
     /// future.
     pub stale: bool,
+    /// The snapshot the prices come from; `null` for the table of `agentmeter.toml`.
+    pub snapshot_id: Option<String>,
+    /// Full SHA-256 of that snapshot's content.
+    pub sha256: Option<String>,
+    /// The currency of the price table (`EUR` for `agentmeter.toml`).
+    pub currency: String,
+    /// The exchange rate into EUR the snapshot carries, or `null`.
+    pub fx: Option<Fx>,
+    /// A price used here names no validity window: it is the price of the day it was read, not
+    /// necessarily of the day of use.
+    pub validity_unknown: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -446,102 +523,243 @@ pub fn report(input: &Input) -> BudgetReport {
     let elapsed_days = elapsed_ms as f64 / DAY_MS as f64;
 
     // Per day the version with more requests wins, as when the daily file is written.
-    let logs = aggregate(
+    let book = input.book;
+    let logs = aggregate_with(
         input
             .requests
             .iter()
             .filter(|r| r.time_ms >= start && r.time_ms < end),
+        &book.thresholds(),
     );
     let empty = Days::new();
     let stored = input.stored.unwrap_or(&empty);
-    let mut chosen: Vec<&BTreeMap<String, Tokens>> = Vec::new();
+    let mut chosen: Vec<(String, &BTreeMap<Bucket, Tokens>)> = Vec::new();
     let (mut from_logs, mut from_file, mut without) = (0u64, 0u64, 0u64);
     let elapsed_whole = (elapsed_ms + DAY_MS - 1) / DAY_MS;
     for i in 0..elapsed_whole {
         let day = format_day(start + i * DAY_MS);
         match (logs.get(&day), stored.get(&day)) {
             (Some(l), Some(s)) if day_requests(s) > day_requests(l) => {
-                chosen.push(s);
+                chosen.push((day, s));
                 from_file += 1;
             }
             (Some(l), _) => {
-                chosen.push(l);
+                chosen.push((day, l));
                 from_logs += 1;
             }
             (None, Some(s)) => {
-                chosen.push(s);
+                chosen.push((day, s));
                 from_file += 1;
             }
             (None, None) => without += 1,
         }
     }
 
-    let mut by_model: BTreeMap<&str, Tokens> = BTreeMap::new();
-    for day in &chosen {
-        for (model, t) in *day {
-            by_model.entry(model).or_default().add(t);
+    // How a bucket of tokens was priced: one line per way, per model.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Status {
+        NoEntry,
+        NotValid,
+        Priced(usize, Validity, TierUse),
+    }
+    #[derive(Default)]
+    struct LineAcc {
+        tokens: Tokens,
+        native: f64,
+        priced_any: bool,
+        multiplier: f64,
+        missing: Vec<&'static str>,
+        unmatched: Vec<String>,
+    }
+    type LineKey = (Option<String>, Option<String>, Status);
+    let mut by_model: BTreeMap<&str, BTreeMap<LineKey, LineAcc>> = BTreeMap::new();
+    for (day, buckets) in &chosen {
+        for (bucket, t) in *buckets {
+            let (status, priced) = match book.find(&bucket.model, day) {
+                Found::NoEntry => (Status::NoEntry, None),
+                Found::NotValidOn => (Status::NotValid, None),
+                Found::Entry(entry, validity) => {
+                    let tier = tier_for(entry, bucket.stage);
+                    let p = price(
+                        entry,
+                        t,
+                        tier,
+                        bucket.speed.as_deref(),
+                        bucket.geo.as_deref(),
+                    );
+                    let index = book.entries.iter().position(|e| std::ptr::eq(e, entry));
+                    (Status::Priced(index.unwrap_or(0), validity, tier), Some(p))
+                }
+            };
+            let line = by_model
+                .entry(&bucket.model)
+                .or_default()
+                .entry((bucket.speed.clone(), bucket.geo.clone(), status))
+                .or_default();
+            line.tokens.add(t);
+            if let Some(p) = priced {
+                line.native += p.native;
+                line.priced_any |= p.priced_any;
+                line.multiplier = p.multiplier;
+                for m in p.missing {
+                    if !line.missing.contains(&m) {
+                        line.missing.push(m);
+                    }
+                }
+                for u in p.unmatched {
+                    if !line.unmatched.contains(&u) {
+                        line.unmatched.push(u);
+                    }
+                }
+            }
         }
     }
+    let factor = book.eur_factor();
     let mut totals = Tokens::default();
     let mut rows = Vec::new();
-    let mut unpriced = Vec::new();
-    let (mut eur_sum, mut priced_any, mut stale) = (0.0, false, false);
+    let mut unpriced: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let (mut eur_sum, mut native_sum, mut priced_any) = (0.0, 0.0, false);
+    let (mut stale, mut validity_unknown) = (false, false);
     let age = |as_of: &str| (input.now_ms - parse_date_ms(as_of).unwrap_or(0)).div_euclid(DAY_MS);
-    for (model, t) in by_model {
-        totals.add(&t);
-        let entry = config.price_for(model);
-        let (eur, missing) = entry.map_or((None, Vec::new()), |e| {
-            let (eur, missing) = config.cost(e, &t);
-            (Some(eur), missing)
-        });
+    for (model, lines) in by_model {
         let label = if model.is_empty() {
             "(no model name)"
         } else {
             model
         };
-        match (entry, &missing) {
-            (None, _) => unpriced.push(Unpriced {
-                model: label.to_owned(),
-                requests: t.requests,
-                reason: "no price".to_owned(),
-            }),
-            (Some(_), m) if !m.is_empty() => unpriced.push(Unpriced {
-                model: label.to_owned(),
-                requests: t.requests,
-                reason: format!("no price for {}", m.join(", ")),
-            }),
-            _ => {}
+        let mut model_tokens = Tokens::default();
+        let (mut model_eur, mut model_native, mut model_priced) = (0.0, 0.0, false);
+        let mut out_lines: Vec<Line> = Vec::new();
+        for ((speed, geo, status), line) in lines {
+            model_tokens.add(&line.tokens);
+            let mut reasons: Vec<String> = Vec::new();
+            let mut price_ref = None;
+            let mut tier = (None, false);
+            match status {
+                Status::NoEntry => reasons.push("no price".to_owned()),
+                Status::NotValid => {
+                    reasons.push("no price valid on the days of use".to_owned());
+                }
+                Status::Priced(index, validity, used) => {
+                    let e = &book.entries[index];
+                    let age_days = age(&e.retrieved_at);
+                    stale |= !(0..=PRICE_STALE_DAYS).contains(&age_days);
+                    validity_unknown |= validity == Validity::Unknown;
+                    tier = match used {
+                        TierUse::Tier(min) => (Some(min), false),
+                        TierUse::Unknown => (None, true),
+                        TierUse::Base => (None, false),
+                    };
+                    price_ref = Some(PriceRef {
+                        entry: e.model.clone(),
+                        as_of: e.retrieved_at.clone(),
+                        source: e.source.clone().unwrap_or_else(|| book.source.clone()),
+                        age_days,
+                        origin: e.origin.clone(),
+                        quality: e.quality.clone(),
+                        retrieved_at: e.retrieved_at.clone(),
+                        valid_from: e.valid_from.clone(),
+                        valid_to: e.valid_to.clone(),
+                        valid_status: validity,
+                    });
+                    if !line.missing.is_empty() {
+                        reasons.push(format!("no price for {}", line.missing.join(", ")));
+                    }
+                    if tier.1 {
+                        reasons.push(
+                            "prompt size unknown (day stored without it): priced at the base rates"
+                                .to_owned(),
+                        );
+                    }
+                    for u in &line.unmatched {
+                        reasons.push(format!(
+                            "no price modifier for {u}: priced at the standard rates"
+                        ));
+                    }
+                }
+            }
+            // The exchange rate may be missing: the amount stays in the table's currency.
+            if factor.is_none() && line.priced_any {
+                reasons.push(format!("no exchange rate from {} to EUR", book.currency));
+            }
+            for reason in reasons {
+                *unpriced.entry((label.to_owned(), reason)).or_default() += line.tokens.requests;
+            }
+            // A line that prices only part of the tokens still counts what it prices; tokens
+            // without any price never count as 0 euros.
+            let counted = line.priced_any && factor.is_some();
+            let eur = counted.then(|| line.native * factor.unwrap_or(0.0));
+            if counted {
+                model_priced = true;
+                model_native += line.native;
+                model_eur += line.native * factor.unwrap_or(0.0);
+            }
+            out_lines.push(Line {
+                speed,
+                geo,
+                tier_min_prompt_tokens: tier.0,
+                tier_unknown: tier.1,
+                multiplier: if line.multiplier == 0.0 {
+                    1.0
+                } else {
+                    line.multiplier
+                },
+                tokens: line.tokens,
+                price: price_ref,
+                eur: eur.map(round4),
+            });
         }
-        // An entry that prices only part of the tokens still counts what it prices; tokens
-        // without any price never count as 0 euros.
-        if let Some(e) = eur {
-            eur_sum += e;
+        totals.add(&model_tokens);
+        if model_priced {
+            eur_sum += model_eur;
+            native_sum += model_native;
             priced_any = true;
         }
-        let price = entry.map(|e| {
-            let age_days = age(&e.as_of);
-            stale |= !(0..=PRICE_STALE_DAYS).contains(&age_days);
-            PriceRef {
-                entry: e.model.clone(),
-                as_of: e.as_of.clone(),
-                source: e.source.clone(),
-                age_days,
-            }
+        out_lines.sort_by(|a, b| {
+            b.tokens
+                .total()
+                .cmp(&a.tokens.total())
+                .then(a.speed.cmp(&b.speed))
+                .then(a.geo.cmp(&b.geo))
         });
+        let main_price = out_lines
+            .iter()
+            .find_map(|l| l.price.as_ref())
+            .map(|p| PriceRef {
+                entry: p.entry.clone(),
+                as_of: p.as_of.clone(),
+                source: p.source.clone(),
+                age_days: p.age_days,
+                origin: p.origin.clone(),
+                quality: p.quality.clone(),
+                retrieved_at: p.retrieved_at.clone(),
+                valid_from: p.valid_from.clone(),
+                valid_to: p.valid_to.clone(),
+                valid_status: p.valid_status,
+            });
         rows.push(ModelRow {
             model: label.to_owned(),
-            total_tokens: t.total(),
-            tokens: t,
-            price,
-            eur: eur.map(round4),
+            total_tokens: model_tokens.total(),
+            tokens: model_tokens,
+            price: main_price,
+            eur: model_priced.then(|| round4(model_eur)),
+            lines: out_lines,
         });
     }
+    let unpriced: Vec<Unpriced> = unpriced
+        .into_iter()
+        .map(|((model, reason), requests)| Unpriced {
+            model,
+            requests,
+            reason,
+        })
+        .collect();
     rows.sort_by(|a, b| {
         b.total_tokens
             .cmp(&a.total_tokens)
             .then(a.model.cmp(&b.model))
     });
-    let table_age = age(&config.as_of);
+    let table_age = age(&book.retrieved_at);
     stale |= !(0..=PRICE_STALE_DAYS).contains(&table_age);
 
     let budget = config.budgets.get(input.tool);
@@ -621,6 +839,10 @@ pub fn report(input: &Input) -> BudgetReport {
             eur: eur.map(round4),
             lower_bound,
             unpriced,
+            native: (book.currency != "EUR" && priced_any).then(|| Native {
+                currency: book.currency.clone(),
+                amount: round4(native_sum),
+            }),
         },
         total_tokens,
         tokens: totals,
@@ -630,11 +852,16 @@ pub fn report(input: &Input) -> BudgetReport {
         },
         projection,
         prices: Prices {
-            as_of: config.as_of.clone(),
-            source: config.source.clone(),
+            as_of: book.retrieved_at.clone(),
+            source: book.source.clone(),
             age_days: table_age,
             stale_after_days: PRICE_STALE_DAYS,
             stale,
+            snapshot_id: book.snapshot_id.clone(),
+            sha256: book.sha256.clone(),
+            currency: book.currency.clone(),
+            fx: book.fx.clone(),
+            validity_unknown,
         },
         coverage: Coverage {
             days_elapsed: elapsed_whole as u64,
@@ -652,6 +879,7 @@ pub fn report(input: &Input) -> BudgetReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prices::{Modifier, Tier};
 
     const CONFIG: &str = r#"
 [prices]
@@ -713,6 +941,7 @@ monthly_plan_eur = 20
             tool,
             requests,
             config,
+            book: &config.price_book(),
             year: 2026,
             month: 12,
             now_ms: parse_date_ms(now).unwrap(),
@@ -812,7 +1041,7 @@ monthly_plan_eur = 20
             request("2026-12-01", "big", 1_000_000),
             request("2026-12-02", "big", 1_000_000),
         ];
-        let stored = aggregate(old.iter());
+        let stored = crate::daily::aggregate(old.iter());
         // The logs lost the 1st and kept a part of the 2nd.
         let mut part = request("2026-12-02", "big", 1_000_000);
         part.message_id = "x".into();
@@ -867,19 +1096,338 @@ monthly_plan_eur = 20
         }
     }
 
+    fn eur_book(entries: Vec<Entry>) -> PriceBook {
+        PriceBook {
+            snapshot_id: None,
+            sha256: None,
+            retrieved_at: "2026-12-01".into(),
+            source: "test".into(),
+            currency: "EUR".into(),
+            fx: None,
+            entries,
+        }
+    }
+
+    fn entry(model: &str, rates: Rates) -> Entry {
+        Entry {
+            model: model.into(),
+            origin: "manual".into(),
+            quality: "listed".into(),
+            source: Some("test page".into()),
+            retrieved_at: "2026-12-01".into(),
+            valid_from: None,
+            valid_to: None,
+            rates,
+            cache_factors: CacheFactors::default(),
+            tiers: Vec::new(),
+            modifiers: Vec::new(),
+        }
+    }
+
+    fn rates(input: f64, output: f64) -> Rates {
+        Rates {
+            input: Some(input),
+            output: Some(output),
+            ..Rates::default()
+        }
+    }
+
+    fn with_book(book: &PriceBook, requests: &[Request], stored: Option<&Days>) -> BudgetReport {
+        let config = parse_config(CONFIG).unwrap();
+        report(&Input {
+            tool: "claude",
+            requests,
+            config: &config,
+            book,
+            year: 2026,
+            month: 12,
+            now_ms: parse_date_ms("2027-01-05").unwrap(),
+            stored,
+            stored_file: None,
+            stored_problem: None,
+        })
+    }
+
+    fn prompt_request(prompt: u64) -> Request {
+        let mut r = request("2026-12-02", "h", 0);
+        r.fresh = prompt;
+        r.cache_read = 0;
+        r
+    }
+
+    fn haiku_book() -> PriceBook {
+        let mut e = entry("h", rates(1.0, 5.0));
+        e.tiers = vec![Tier {
+            min_prompt_tokens: 100_000,
+            rates: rates(5.0, 25.0),
+        }];
+        eur_book(vec![e])
+    }
+
     #[test]
-    fn exact_names_beat_wildcards_and_the_longest_wildcard_wins() {
-        let config = parse_config(
-            "[prices]\nas_of = 2026-12-01\nsource = \"s\"\n\
-             [[prices.model]]\nmodel = \"a*\"\ninput = 1\noutput = 1\n\
-             [[prices.model]]\nmodel = \"ab*\"\ninput = 2\noutput = 2\n\
-             [[prices.model]]\nmodel = \"abc\"\ninput = 3\noutput = 3\n",
-        )
-        .unwrap();
-        assert_eq!(config.price_for("abc").unwrap().input, 3.0);
-        assert_eq!(config.price_for("abd").unwrap().input, 2.0);
-        assert_eq!(config.price_for("axe").unwrap().input, 1.0);
-        assert!(config.price_for("b").is_none());
+    fn the_prompt_tier_starts_exactly_at_the_threshold_and_a_daily_file_gives_the_same_figure() {
+        let book = haiku_book();
+        let (below, at, above) = (99_999u64, 100_000u64, 100_001u64);
+        let expected =
+            |prompt: u64| prompt as f64 * if prompt >= 100_000 { 5.0 } else { 1.0 } / 1e6;
+        for (prompt, tier) in [(below, None), (at, Some(100_000)), (above, Some(100_000))] {
+            let r = with_book(&book, &[prompt_request(prompt)], None);
+            assert_eq!(
+                r.models[0].lines[0].tier_min_prompt_tokens, tier,
+                "{prompt}"
+            );
+            assert_eq!(r.estimate.eur, Some(round4(expected(prompt))), "{prompt}");
+            assert!(!r.estimate.lower_bound);
+        }
+        let all = [
+            prompt_request(below),
+            prompt_request(at),
+            prompt_request(above),
+        ];
+        let from_logs = with_book(&book, &all, None);
+        let stored = crate::daily::aggregate(all.iter());
+        let from_file = with_book(&book, &[], Some(&stored));
+        assert_eq!(from_logs.estimate.eur, from_file.estimate.eur);
+        assert_eq!(from_file.coverage.days_from_daily_file, 1);
+        assert_eq!(
+            from_logs.estimate.eur,
+            Some(round4(expected(below) + expected(at) + expected(above)))
+        );
+    }
+
+    #[test]
+    fn a_threshold_off_the_ladder_still_splits_the_logs_but_not_a_coarse_daily_file() {
+        let mut e = entry("h", rates(1.0, 5.0));
+        e.tiers = vec![Tier {
+            min_prompt_tokens: 150_000,
+            rates: rates(5.0, 25.0),
+        }];
+        let book = eur_book(vec![e]);
+        let all = [prompt_request(149_999), prompt_request(150_000)];
+        let from_logs = with_book(&book, &all, None);
+        assert!(!from_logs.estimate.lower_bound);
+        // The ladder has no boundary at 150k: the stored bucket 100k to 200k holds both sizes.
+        let stored = crate::daily::aggregate(all.iter());
+        let from_file = with_book(&book, &[], Some(&stored));
+        assert!(from_file.estimate.lower_bound);
+        assert!(from_file.models[0].lines[0].tier_unknown);
+        assert!(
+            from_file.estimate.unpriced[0]
+                .reason
+                .contains("prompt size unknown")
+        );
+        // The figure is still the base rates: at least, never less.
+        assert!(from_file.estimate.eur.unwrap() <= from_logs.estimate.eur.unwrap());
+    }
+
+    #[test]
+    fn a_version_1_day_has_no_prompt_size_so_a_tiered_model_is_a_lower_bound() {
+        let book = haiku_book();
+        let mut stored = Days::new();
+        stored.insert(
+            "2026-12-02".into(),
+            BTreeMap::from([(
+                Bucket {
+                    model: "h".into(),
+                    speed: None,
+                    geo: None,
+                    stage: None,
+                },
+                Tokens {
+                    requests: 1,
+                    fresh: 200_000,
+                    ..Tokens::default()
+                },
+            )]),
+        );
+        let r = with_book(&book, &[], Some(&stored));
+        assert!(r.estimate.lower_bound && r.models[0].lines[0].tier_unknown);
+        assert_eq!(r.estimate.eur, Some(0.2));
+        // A model without tiers does not care.
+        let flat = with_book(
+            &eur_book(vec![entry("h", rates(1.0, 5.0))]),
+            &[],
+            Some(&stored),
+        );
+        assert!(!flat.estimate.lower_bound);
+    }
+
+    #[test]
+    fn fast_mode_doubles_by_the_table_and_is_shown_and_an_unknown_speed_is_a_lower_bound() {
+        let mut e = entry("o", rates(4.0, 20.0));
+        e.modifiers = vec![Modifier {
+            speed: Some("fast".into()),
+            geo: None,
+            multiplier: 2.0,
+        }];
+        let book = eur_book(vec![e]);
+        let request = |speed: Option<&str>| {
+            let mut r = request("2026-12-02", "o", 1_000_000);
+            r.fresh = 0;
+            r.cache_read = 0;
+            r.speed = speed.map(str::to_owned);
+            r
+        };
+        let standard = with_book(&book, &[request(Some("standard"))], None);
+        let fast = with_book(&book, &[request(Some("fast"))], None);
+        assert_eq!(standard.estimate.eur, Some(20.0));
+        assert_eq!(fast.estimate.eur, Some(40.0));
+        let line = &fast.models[0].lines[0];
+        assert_eq!(
+            (line.speed.as_deref(), line.multiplier),
+            (Some("fast"), 2.0)
+        );
+        assert!(!fast.estimate.lower_bound);
+        let turbo = with_book(&book, &[request(Some("turbo"))], None);
+        assert!(turbo.estimate.lower_bound);
+        assert!(turbo.estimate.unpriced[0].reason.contains("speed turbo"));
+    }
+
+    #[test]
+    fn whatever_class_has_no_rate_is_unpriced_and_the_sum_is_a_lower_bound_never_a_zero() {
+        // Every subset of the five token classes that the table prices.
+        let names = [
+            "input",
+            "output",
+            "cache read",
+            "cache write 5m",
+            "cache write 1h",
+        ];
+        for mask in 0u32..32 {
+            let rate = |i: u32| (mask >> i & 1 == 1).then_some(2.0);
+            let e = entry(
+                "p",
+                Rates {
+                    input: rate(0),
+                    output: rate(1),
+                    cache_read: rate(2),
+                    cache_write_5m: rate(3),
+                    cache_write_1h: rate(4),
+                },
+            );
+            let mut r = request("2026-12-02", "p", 1_000_000);
+            r.fresh = 1_000_000;
+            r.cache_read = 1_000_000;
+            r.cache_write_5m = 1_000_000;
+            r.cache_write_1h = 1_000_000;
+            let out = with_book(&eur_book(vec![e]), &[r], None);
+            let priced = mask.count_ones();
+            if priced == 5 {
+                assert!(!out.estimate.lower_bound && out.estimate.unpriced.is_empty());
+                assert_eq!(out.estimate.eur, Some(10.0));
+                continue;
+            }
+            assert!(out.estimate.lower_bound, "mask {mask}");
+            let reason = &out.estimate.unpriced[0].reason;
+            for (i, name) in names.iter().enumerate() {
+                assert_eq!(
+                    reason.contains(name),
+                    mask >> i & 1 == 0,
+                    "{mask} {name} in {reason}"
+                );
+            }
+            if priced == 0 {
+                assert_eq!(out.estimate.eur, None, "nothing priced is unknown, not 0");
+            } else {
+                assert_eq!(out.estimate.eur, Some(2.0 * priced as f64), "mask {mask}");
+            }
+        }
+    }
+
+    fn snapshot_book(rate: f64) -> PriceBook {
+        let mut e = entry("h", rates(1.0, 5.0));
+        e.retrieved_at = "2026-12-01".into();
+        let body = crate::price_snapshot::Body {
+            schema_version: 1,
+            retrieved_at: "2026-12-01".into(),
+            source: "a file".into(),
+            currency: "USD".into(),
+            fx: rate_fx(rate),
+            entries: vec![e],
+        };
+        crate::price_snapshot::Snapshot::seal(body, "2026-12-01T00:00:00Z".into())
+            .unwrap()
+            .book()
+    }
+
+    fn rate_fx(rate: f64) -> Option<Fx> {
+        (rate > 0.0).then(|| Fx {
+            from: "USD".into(),
+            to: "EUR".into(),
+            rate,
+            date: "2026-12-01".into(),
+            source: "me".into(),
+            kind: "user".into(),
+        })
+    }
+
+    #[test]
+    fn a_snapshot_is_named_in_the_report_and_its_currency_is_converted_with_its_own_rate() {
+        let r = with_book(&snapshot_book(0.5), &[prompt_request(1_000_000)], None);
+        assert_eq!(r.estimate.eur, Some(0.5));
+        let native = r.estimate.native.as_ref().unwrap();
+        assert_eq!((native.currency.as_str(), native.amount), ("USD", 1.0));
+        assert_eq!(r.prices.currency, "USD");
+        assert_eq!(r.prices.fx.as_ref().unwrap().rate, 0.5);
+        let id = r.prices.snapshot_id.as_deref().unwrap();
+        assert_eq!(id.len(), 16);
+        assert!(r.prices.sha256.as_deref().unwrap().starts_with(id));
+        // No rate: the dollars are not turned into euros by a guess.
+        let none = with_book(&snapshot_book(0.0), &[prompt_request(1_000_000)], None);
+        assert_eq!(none.estimate.eur, None);
+        assert!(
+            none.estimate.unpriced[0]
+                .reason
+                .contains("no exchange rate")
+        );
+    }
+
+    #[test]
+    fn a_window_decides_by_day_and_a_price_object_always_carries_its_provenance() {
+        let mut old = entry("h", rates(1.0, 5.0));
+        old.valid_from = Some("2026-12-01".into());
+        old.valid_to = Some("2026-12-02".into());
+        let mut open = entry("g", rates(1.0, 5.0));
+        open.origin = "provider_page".into();
+        let book = eur_book(vec![old, open]);
+        let mut late = prompt_request(1_000_000);
+        late.time_ms = parse_date_ms("2026-12-03").unwrap() + 1000;
+        let mut g = prompt_request(1_000_000);
+        g.model = "g".into();
+        let r = with_book(&book, &[prompt_request(1_000_000), late, g], None);
+        // Day 2 is inside the window; day 3 is not covered and stays unpriced.
+        assert_eq!(r.estimate.eur, Some(2.0));
+        assert!(r.estimate.lower_bound);
+        assert!(r.estimate.unpriced[0].reason.contains("no price valid"));
+        assert!(r.prices.validity_unknown);
+        let json = serde_json::to_value(&r).unwrap();
+        let mut seen = 0;
+        for model in json["models"].as_array().unwrap() {
+            let mut prices = vec![&model["price"]];
+            prices.extend(
+                model["lines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| &l["price"]),
+            );
+            for p in prices.into_iter().filter(|p| !p.is_null()) {
+                seen += 1;
+                for key in [
+                    "origin",
+                    "quality",
+                    "retrieved_at",
+                    "valid_from",
+                    "valid_to",
+                    "valid_status",
+                ] {
+                    assert!(p.get(key).is_some(), "{key} in {p}");
+                }
+                assert!(["in_window", "unknown"].contains(&p["valid_status"].as_str().unwrap()));
+                assert!(p["origin"].is_string() && p["quality"].is_string());
+            }
+        }
+        assert!(seen >= 4);
     }
 
     #[test]

@@ -420,23 +420,61 @@ fn budget_text(b: &agentmeter_core::budget::BudgetReport, style: Style) -> Strin
             format!("none: {}", p.reason.as_deref().unwrap_or("not available"))
         },
     );
+    let p = &b.prices;
+    let table = match &p.snapshot_id {
+        Some(id) => format!("snapshot {id}"),
+        None => "table".to_owned(),
+    };
     out += &row(
         "prices",
         &format!(
-            "table as of {} ({} days old) · source: {}{}",
-            b.prices.as_of,
-            b.prices.age_days,
-            b.prices.source,
-            if b.prices.stale {
+            "{table} as of {} ({} days old) · source: {}{}",
+            p.as_of,
+            p.age_days,
+            p.source,
+            if p.stale {
                 format!(
                     " · CHECK: a price is more than {} days old or dated in the future",
-                    b.prices.stale_after_days
+                    p.stale_after_days
                 )
             } else {
                 String::new()
             }
         ),
     );
+    if let Some(sha) = &p.sha256 {
+        out += &row("sha256", sha);
+    }
+    if p.currency != "EUR" {
+        out += &row(
+            "currency",
+            &match (&p.fx, &b.estimate.native) {
+                (Some(fx), native) => format!(
+                    "prices in {}, converted at {} EUR per {} ({}, {}, {}){}",
+                    p.currency,
+                    fx.rate,
+                    fx.from,
+                    fx.date,
+                    fx.kind,
+                    fx.source,
+                    native.as_ref().map_or(String::new(), |n| format!(
+                        "; {:.2} {} before conversion",
+                        n.amount, n.currency
+                    ))
+                ),
+                (None, _) => format!(
+                    "prices in {} and no exchange rate stored: nothing can be shown in EUR",
+                    p.currency
+                ),
+            },
+        );
+    }
+    if p.validity_unknown {
+        out += &row(
+            "validity",
+            "a price names no validity window: it is the price of the day it was read, not necessarily of the day of use",
+        );
+    }
     let c = &b.coverage;
     out += &row(
         "data",
@@ -456,7 +494,15 @@ fn budget_text(b: &agentmeter_core::budget::BudgetReport, style: Style) -> Strin
     for m in &b.models {
         let name = clip(&m.model, 28);
         let priced = match (&m.price, m.eur) {
-            (Some(p), Some(v)) => format!("{} · prices as of {} ({})", eur(v), p.as_of, p.source),
+            (Some(p), Some(v)) => format!(
+                "{} · {} ({}, {}) as of {} ({})",
+                eur(v),
+                p.entry,
+                p.origin,
+                p.quality,
+                p.as_of,
+                p.source
+            ),
             _ => "no price in your table".to_owned(),
         };
         out += &wrap(
@@ -470,6 +516,41 @@ fn budget_text(b: &agentmeter_core::budget::BudgetReport, style: Style) -> Strin
             &" ".repeat(34),
             33,
         );
+        // Ways of pricing that differ from the plain rates: fast mode, region, prompt tier.
+        for l in m
+            .lines
+            .iter()
+            .filter(|l| l.multiplier != 1.0 || l.tier_min_prompt_tokens.is_some() || l.tier_unknown)
+        {
+            let mut how: Vec<String> = Vec::new();
+            if let Some(s) = &l.speed {
+                how.push(format!("speed {s}"));
+            }
+            if let Some(g) = &l.geo {
+                how.push(format!("region {g}"));
+            }
+            if l.multiplier != 1.0 {
+                how.push(format!("x{}", l.multiplier));
+            }
+            if let Some(min) = l.tier_min_prompt_tokens {
+                how.push(format!("prompts from {} tokens", count(min)));
+            }
+            if l.tier_unknown {
+                how.push("prompt size unknown, base rates".to_owned());
+            }
+            out += &wrap(
+                style,
+                &format!(
+                    "{} requests · {}{}",
+                    count(l.tokens.requests),
+                    how.join(", "),
+                    l.eur.map_or(String::new(), |v| format!(" · {}", eur(v)))
+                ),
+                "      ",
+                &" ".repeat(6),
+                6,
+            );
+        }
     }
     for u in b
         .estimate
@@ -2384,7 +2465,7 @@ fn read_text(report: &Report, style: Style) -> String {
             ));
         }
         info.push(format!(
-            "requests by the log's own labels: {}; counted only, no price depends on them yet",
+            "requests by the log's own labels: {}; --budget prices fast mode and region only where the price list names a modifier for the label",
             parts.join(", ")
         ));
     }

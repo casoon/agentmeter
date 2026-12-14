@@ -15,10 +15,15 @@ behaviour.
 
 - **CLI:** `--budget` prices a month (`--month`) with a price table in your `agentmeter.toml` and shows an estimate, the daily rate and a projection. Declared amount and estimate stay apart, a missing price is never 0, no network, no bundled prices. Details: [Budget](https://casoon.github.io/agentmeter/docs/reference/budget/).
 - **CLI:** `--save-daily` writes token counts per day and model to `<data dir>/daily/<tool>.json`, so `--budget` survives the deletion of old logs; only on request, numbers only.
+- **CLI:** `--prices-import <file> --format openrouter|litellm|agentmeter` turns a price file you downloaded into an unchangeable snapshot named by its hash; `--prices <id|file>` prices `--budget` and the cache estimate with it, `--prices-diff <a> <b>` compares two. No network code. Details: [Price snapshots](https://casoon.github.io/agentmeter/docs/reference/prices/).
+- **CLI:** `--budget` prices prompt-size tiers (Haiku 5.5 above 100,000 tokens), fast mode and region where the snapshot names them, and every price in the report carries `origin`, `quality`, `retrieved_at` and its validity window; a missing class, tier, modifier or exchange rate makes the figure a lower bound, never 0.
 - **CLI:** the data-quality block shows Claude Code's own cost estimate (`cost-state`), marked as estimated by the tool, apart from agentmeter's figures, plus counts of `speed`, `inference_geo` and web searches; no price changes. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
 
 ### Changed
 
+- **CLI:** the daily file written by `--save-daily` is `schema_version` 2 and also splits by `speed`, region and prompt size; files of version 1 stay readable, their days count as "prompt size unknown". Details: [Budget](https://casoon.github.io/agentmeter/docs/reference/budget/).
+- **CLI:** `sources[].budget` gains `lines`, `native`, `prices.snapshot_id` and price provenance fields; existing fields and the `[prices]` table of `agentmeter.toml` work as before.
+- **Core:** `PriceBook` is the one source of prices; `cache-rebuild` no longer holds price constants (`evaluate_with` takes a book), `Config::price_for` is replaced by `Config::price_book`, and `daily::Days` is keyed by bucket.
 - **Pages:** the project site uses the current shared theme (0.27.0).
 - **Pages:** the footer links the matching CASOON service page.
 - **Pages:** the start page is also available in German at [`/de/`](https://casoon.github.io/agentmeter/de/), with a language switch in the header; documentation and examples stay English.

@@ -186,10 +186,43 @@ pub struct Options {
     pub config: Option<String>,
     /// Write the daily aggregates of the logs to the local daily files.
     pub save_daily: bool,
+    /// The price snapshot (file or id) that prices `--budget` and the cache prices of the
+    /// findings, instead of the price table of `agentmeter.toml`.
+    pub prices: Option<String>,
+    /// Import a price file into a new snapshot.
+    pub import: PriceImport,
+    /// Compare two price snapshots (files or ids).
+    pub prices_diff: Option<(String, String)>,
     /// Print the compact diagnosis report for an AI reader; implies findings.
     pub ai_report: bool,
     /// Findings the AI report keeps.
     pub ai_report_max: Option<usize>,
+}
+
+/// What `--prices-import` and the options that belong to it say.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PriceImport {
+    pub file: Option<String>,
+    /// `openrouter`, `litellm` or `agentmeter`.
+    pub format: Option<String>,
+    pub retrieved_at: Option<String>,
+    pub source: Option<String>,
+    pub source_url: Option<String>,
+    pub fx_rate: Option<String>,
+    pub fx_date: Option<String>,
+    pub fx_source: Option<String>,
+}
+
+impl PriceImport {
+    fn others_given(&self) -> bool {
+        self.format.is_some()
+            || self.retrieved_at.is_some()
+            || self.source.is_some()
+            || self.source_url.is_some()
+            || self.fx_rate.is_some()
+            || self.fx_date.is_some()
+            || self.fx_source.is_some()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -297,6 +330,42 @@ where
                 Some(value) => options.config = Some(value),
                 None => return Invocation::Error("--config needs a file".to_owned()),
             },
+            "--prices" => match args.next() {
+                Some(value) => options.prices = Some(value),
+                None => {
+                    return Invocation::Error("--prices needs a snapshot file or id".to_owned());
+                }
+            },
+            "--prices-import" => match args.next() {
+                Some(value) => options.import.file = Some(value),
+                None => {
+                    return Invocation::Error("--prices-import needs a file".to_owned());
+                }
+            },
+            "--prices-diff" => match (args.next(), args.next()) {
+                (Some(a), Some(b)) => options.prices_diff = Some((a, b)),
+                _ => {
+                    return Invocation::Error(
+                        "--prices-diff needs two snapshots (files or ids)".to_owned(),
+                    );
+                }
+            },
+            "--format" | "--retrieved-at" | "--source" | "--source-url" | "--fx-rate"
+            | "--fx-date" | "--fx-source" => {
+                let Some(value) = args.next() else {
+                    return Invocation::Error(format!("{arg} needs a value"));
+                };
+                let slot = match arg.as_str() {
+                    "--format" => &mut options.import.format,
+                    "--retrieved-at" => &mut options.import.retrieved_at,
+                    "--source" => &mut options.import.source,
+                    "--source-url" => &mut options.import.source_url,
+                    "--fx-rate" => &mut options.import.fx_rate,
+                    "--fx-date" => &mut options.import.fx_date,
+                    _ => &mut options.import.fx_source,
+                };
+                *slot = Some(value);
+            }
             "--ai-report" => {
                 options.ai_report = true;
                 options.findings = true;
@@ -409,6 +478,68 @@ where
             "--probe asks Claude Code; it does not apply to codex".to_owned(),
         );
     }
+    let importing = options.import.file.is_some();
+    if options.import.others_given() && !importing {
+        return Invocation::Error(
+            "--format, --retrieved-at, --source, --source-url and --fx-* belong to --prices-import"
+                .to_owned(),
+        );
+    }
+    if importing || options.prices_diff.is_some() {
+        if importing && options.prices_diff.is_some() {
+            return Invocation::Error(
+                "--prices-import and --prices-diff do not combine".to_owned(),
+            );
+        }
+        let others = options.budget
+            || options.save_daily
+            || options.prices.is_some()
+            || options.since.is_some()
+            || options.project.is_some()
+            || options.capture.is_some()
+            || options.summary
+            || options.sessions
+            || options.projects
+            || options.findings
+            || options.report.is_some();
+        if others {
+            return Invocation::Error(
+                "--prices-import and --prices-diff stand alone: they read a file and write or print a snapshot, not a report"
+                    .to_owned(),
+            );
+        }
+    }
+    if importing {
+        let i = &options.import;
+        match i.format.as_deref() {
+            Some("openrouter" | "litellm") => {}
+            Some("agentmeter") => {
+                if i.retrieved_at.is_some()
+                    || i.source.is_some()
+                    || i.source_url.is_some()
+                    || i.fx_rate.is_some()
+                {
+                    return Invocation::Error(
+                        "--format agentmeter takes the dates, source and exchange rate from the file itself"
+                            .to_owned(),
+                    );
+                }
+            }
+            _ => {
+                return Invocation::Error(
+                    "--prices-import needs --format openrouter, litellm or agentmeter".to_owned(),
+                );
+            }
+        }
+        if i.fx_rate.is_some() != i.fx_date.is_some()
+            || i.fx_rate.is_some() != i.fx_source.is_some()
+        {
+            return Invocation::Error(
+                "--fx-rate, --fx-date and --fx-source come together: a rate without its date and source cannot be checked later"
+                    .to_owned(),
+            );
+        }
+    }
     if options.ai_report_max.is_some() && !options.ai_report {
         return Invocation::Error("--ai-report-max needs --ai-report".to_owned());
     }
@@ -434,13 +565,14 @@ where
     }
     if options.save_daily
         && (options.budget
+            || options.prices.is_some()
             || options.since.is_some()
             || options.project.is_some()
             || options.capture.is_some())
     {
         return Invocation::Error(
             "--save-daily writes every day the logs hold, alone: it does not combine with \
-             --budget, --since, --project or the capture options"
+             --budget, --prices, --since, --project or the capture options"
                 .to_owned(),
         );
     }
@@ -468,6 +600,8 @@ where
         || options.changed_on.is_some()
         || options.budget
         || options.save_daily
+        || importing
+        || options.prices_diff.is_some()
         || options.capture.is_some())
     {
         options.summary = true;
@@ -595,6 +729,19 @@ Options:
                          logs (cleanupPeriodDays). Only on request, merged per day (the version
                          with more requests wins), numbers only: no project, session, prompt or
                          path. Data dir as for captures.
+      --prices <file|id> A price snapshot instead of the table of agentmeter.toml: prices
+                         --budget, and the cache prices of the findings. Each price shows its
+                         origin, quality, retrieval date and validity; the report names the
+                         snapshot id. Never fetched: the file is yours (see --prices-import).
+      --prices-import <file> --format <openrouter|litellm|agentmeter>
+                         Read a model list or price file you downloaded yourself and write
+                         it as an unchangeable snapshot (<data dir>/prices/<id>.json, id =
+                         start of its SHA-256). Reads a file, uses no network. Also:
+                         --retrieved-at <date> (default: today), --source <text>,
+                         --source-url <url>, and --fx-rate <EUR per unit> with --fx-date and
+                         --fx-source for a snapshot in another currency.
+      --prices-diff <a> <b>
+                         What differs between two snapshots, both named by id and hash.
       --ai-report        A compact, machine-readable diagnosis for an AI to evaluate (JSON, own
                          layout): the top findings of --findings and, where you also give them,
                          of --tool-calls, --skills and --instructions, each with what was
@@ -834,6 +981,56 @@ mod tests {
         ] {
             assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn price_import_and_diff_stand_alone_and_need_their_format() {
+        let ok = ["--prices-import", "f.json", "--format", "litellm"];
+        let Invocation::Run(options) = run(&ok) else {
+            panic!("import parses");
+        };
+        assert!(!options.summary && options.import.file.as_deref() == Some("f.json"));
+        for bad in [
+            &["--prices-import", "f.json"][..],
+            &["--prices-import", "f.json", "--format", "csv"],
+            &["--format", "litellm"],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "litellm",
+                "--budget",
+            ],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "litellm",
+                "--fx-rate",
+                "0.9",
+            ],
+            &[
+                "--prices-import",
+                "f.json",
+                "--format",
+                "agentmeter",
+                "--retrieved-at",
+                "2026-10-01",
+            ],
+            &["--prices-diff", "a"],
+            &["--prices-diff", "a", "b", "--findings"],
+            &["--save-daily", "--prices", "x"],
+        ] {
+            assert!(matches!(run(bad), Invocation::Error(_)), "{bad:?}");
+        }
+        assert!(matches!(
+            run(&["--prices-diff", "a", "b"]),
+            Invocation::Run(_)
+        ));
+        assert!(matches!(
+            run(&["--budget", "--prices", "x"]),
+            Invocation::Run(_)
+        ));
     }
 
     #[test]

@@ -7,14 +7,16 @@ mod budget;
 mod captures;
 mod cli;
 mod menu;
+mod prices;
 mod render;
 
+use agentmeter_core::findings::evaluate_with;
 use agentmeter_core::instructions::{InstructionScan, LoadState};
 use agentmeter_core::model::{Dataset, PROBE_EMPTY_PLACE, Probe};
 use agentmeter_core::report::{ProjectRow, SessionRow, Summary, projects, sessions, summarize};
 use agentmeter_core::time::format_day;
 use agentmeter_core::toolcalls::{ToolAnalysis, ToolData};
-use agentmeter_core::{Compaction, DataQuality, Evaluation, Request, check, evaluate};
+use agentmeter_core::{Compaction, DataQuality, Evaluation, Request, check};
 use cli::{Check, Invocation, Options, Since, Tool};
 use render::{Report, Style};
 use runemark::{ColorMode, Console, ProgressMode, ProgressSink, TerminalProgress, Verdict};
@@ -198,7 +200,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         projects: options.projects.then(|| projects(&requests)),
         findings: options
             .findings
-            .then(|| evaluate(dataset, since_ms, probe.as_ref())),
+            .then(|| evaluate_with(dataset, since_ms, probe.as_ref(), prices::active())),
         probe,
         instructions: None,
         budget: None,
@@ -367,6 +369,13 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return code;
     }
     let now_ms = now_ms();
+    if let Some(code) = prices::action(options, now_ms) {
+        return code;
+    }
+    if let Err(e) = prices::init(options) {
+        eprintln!("agentmeter: --prices: {e}");
+        return ExitCode::from(2);
+    }
     // The price table is read first: a wrong one should not cost a read of all logs.
     let budget_setup = if options.budget {
         match budget::setup(options, now_ms) {

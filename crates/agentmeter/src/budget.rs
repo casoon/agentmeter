@@ -2,15 +2,18 @@
 //! the daily files. A daily file is written only by `--save-daily`; `--budget` only reads it.
 
 use crate::cli::Options;
-use crate::{Source, captures};
+use crate::{Source, captures, prices};
 use agentmeter_core::budget::{self, BudgetReport, Config, Input};
 use agentmeter_core::daily::{self, Days};
+use agentmeter_core::prices::PriceBook;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// What `--budget` needs before the logs are read: the table and the month.
 pub struct Setup {
+    /// The budgets; the prices are in `book`.
     pub config: Config,
+    pub book: PriceBook,
     pub month: (i64, i64),
 }
 
@@ -26,28 +29,47 @@ fn config_places() -> Vec<PathBuf> {
 }
 
 pub fn setup(options: &Options, now_ms: i64) -> Result<Setup, String> {
-    let path = match &options.config {
-        Some(file) => PathBuf::from(file),
-        None => {
-            let places = config_places();
-            places.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
-                let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
-                format!(
-                    "no agentmeter.toml found (looked in {}); the price table is yours to write, see docs/reference/budget.md",
-                    looked.join(", ")
-                )
-            })?
+    // With a snapshot the price table of the file is not needed: a file that has one is still
+    // checked, one that has none is not an error, and no file at all means no budgets.
+    let snapshot = prices::active().snapshot_id.is_some();
+    let found = match &options.config {
+        Some(file) => Some(PathBuf::from(file)),
+        None => config_places().into_iter().find(|p| p.is_file()),
+    };
+    let config = match (found, snapshot) {
+        (Some(path), _) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+            budget::parse_config_with(&text, !snapshot)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        (None, true) => budget::parse_config_with("", false)?,
+        (None, false) => {
+            let looked: Vec<String> = config_places()
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            return Err(format!(
+                "no agentmeter.toml found (looked in {}); the price table is yours to write, see docs/reference/budget.md, or give a snapshot with --prices",
+                looked.join(", ")
+            ));
         }
     };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
-    let config = budget::parse_config(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let book = if snapshot {
+        prices::active().clone()
+    } else {
+        config.price_book()
+    };
     let current = budget::month_of(now_ms);
     let month = options.month.unwrap_or(current);
     if month > current {
         return Err(format!("{:04}-{:02} is in the future", month.0, month.1));
     }
-    Ok(Setup { config, month })
+    Ok(Setup {
+        config,
+        book,
+        month,
+    })
 }
 
 fn daily_path(tool: &str) -> Option<PathBuf> {
@@ -71,6 +93,7 @@ pub fn analyse(source: &Source, setup: &Setup, now_ms: i64) -> BudgetReport {
         tool: source.tool,
         requests: &source.dataset.requests,
         config: &setup.config,
+        book: &setup.book,
         year: setup.month.0,
         month: setup.month.1,
         now_ms,
@@ -114,9 +137,7 @@ pub fn save_daily(sources: &[Source], now_ms: i64, json: bool) -> ExitCode {
         };
         let merged = daily::merge(&mut stored, &fresh);
         let days = stored.len();
-        let text = serde_json::to_string_pretty(&daily::file(source.tool, stored, now_ms))
-            .unwrap_or_default()
-            + "\n";
+        let text = daily::file(source.tool, stored, now_ms).to_json();
         let written = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)

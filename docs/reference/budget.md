@@ -1,14 +1,14 @@
 ---
 title: Budge
-description: Pricing a month of usage with your own price table, and keeping the numbers when old logs are deleted.
+description: Pricing a month of usage with your own price table or snapshot, and keeping the numbers when old logs are deleted.
 order: 4
 ---
 
 `agentmeter --budget` prices the usage of one calendar month (UTC) with a price table you write
-yourself, and shows the daily rate and a projection to the end of the month. It is an
-**estimate**: tokens from the local logs times the prices of your table. It uses no network and
-ships no prices; a bundled list would go out of date without anyone noticing, so the table, its
-source and its date are yours.
+yourself, or with a [price snapshot](../prices/) you imported from a file, and shows the daily rate
+and a projection to the end of the month. It is an **estimate**: tokens from the local logs times
+the prices of your table. It uses no network and ships no prices; a bundled list would go out of
+date without anyone noticing, so the table or snapshot, its source and its date are yours.
 
 ## Three things, never mixed
 
@@ -23,8 +23,9 @@ source and its date are yours.
 
 A model without a price is never counted as 0: the figure becomes "at least" (`lower_bound`), the
 model is listed as unpriced, and if nothing could be priced the figure is unknown (`null`).
-Every price shows where it comes from and from when; a price older than 90 days (or dated in
-the future) is flagged.
+Every price shows where it comes from (`origin`, `quality`), the day it was read and what its
+source says about the days it holds; a price older than 90 days (or dated in the future) is
+flagged. With `--prices <id>` the report names the snapshot, so the figure can be reproduced.
 
 ## `agentmeter.toml`
 
@@ -57,7 +58,9 @@ monthly_api_eur = 100                  # or: monthly_plan_eur = 90
 ```
 
 - Prices are EUR per million tokens. Convert from another currency yourself and say how in
-  `source`.
+  `source`, or use a snapshot, which keeps the native currency and an exchange rate of its own.
+- The table is read as a price book: every entry is `manual` and `listed`, valid for no stated
+  window. Prompt-size tiers, fast mode and region prices need a [snapshot](../prices/).
 - A model matches by its exact name first, else by the longest entry ending in `*`
   (`example-model*` covers dated variants). Nothing is matched by guessing.
 - A cache price comes from the entry, else from the table's factor times `input`. If neither
@@ -93,13 +96,17 @@ it writes the token counts per UTC day and model of every source to
   retention period.
 - The data dir is `$AGENTMETER_DATA_DIR`, else `$XDG_DATA_HOME/agentmeter`, else
   `~/.local/share/agentmeter` (the same place as the captures).
-- It holds numbers only: per day and model name, `requests`, `fresh`, `cache_read`,
-  `cache_write_5m`, `cache_write_1h` and `output`. No project, session, message, path, prompt or
-  configuration text.
+- It holds numbers only: per day, model name, `speed`, `inference_geo` and prompt-size range
+  (`prompt_from`, `prompt_below`; the ranges are cut at 100,000, 200,000 and 272,000 tokens),
+  `requests`, `fresh`, `cache_read`, `cache_write_5m`, `cache_write_1h` and `output`. No project,
+  session, message, path, prompt or configuration text. This is `schema_version` 2; files of
+  version 1 (no `speed`, region or prompt size) are still read, their days count as "prompt size
+  unknown", and `--save-daily` writes them back as version 2 with that gap, or replaces such a day
+  where the logs still hold it with as many requests.
 - Merging is per day: the version with more requests wins. A day whose logs are partly deleted
   never shrinks the stored figures; a day still running grows. A stored day is used when the
   logs have fewer requests for it.
-- A damaged file or one with another `schema_version` is not used, and `--save-daily` refuses to
+- A damaged file or one with a `schema_version` other than 1 or 2 is not used, and `--save-daily` refuses to
   overwrite it.
 - Delete it by hand to forget it. Only `--budget` uses it; the other reports read the logs.
 
@@ -107,6 +114,12 @@ it writes the token counts per UTC day and model of every source to
 
 - It cannot show what you have left of a subscription, and it cannot see discounts, batch or
   priority tiers or requests the logs do not hold.
+- The table of `agentmeter.toml` has one price per model. A model that charges more for long
+  prompts (Haiku 5.5 above 100,000 tokens of prompt), for fast mode or for a region is priced at
+  its one price, and the report cannot tell. A [snapshot](../prices/) with `tiers` and
+  `modifiers` is priced per request class, and where the log does not allow it (an unknown prompt
+  size, a mode without a modifier) the figure is a lower bound.
+- Web searches are counted in the data quality block, not priced.
 - Tokens are priced as logged. Thinking tokens are part of the output tokens.
 - Prices, factors and the 90-day and 3-day thresholds are yours or uncalibrated; check the table
   before relying on a figure.
