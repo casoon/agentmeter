@@ -7,6 +7,8 @@ behaviour.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 
 - **CLI:** cost per task (experimental): `--task-start`, `--task-end`, `--task-add`, `--task-list` and `--task-delete` mark tasks as windows in a project; `--tasks` shows the requests, tokens and cost inside each window, names parallel sessions of other projects and compares named variants by medians once each has 5 tasks. Details: [Tasks](https://casoon.github.io/agentmeter/docs/reference/tasks/).
