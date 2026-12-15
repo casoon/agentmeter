@@ -1,0 +1,89 @@
+[1magentmeter[0m · Claude Code · all logs
+
+[1;96mREAD[0m
+  [1;92m✔[0m logs      6 files, 72 lines from demo-logs/projects · version 2.1.309
+  [1;92m✔[0m observed  2026-10-28T09:00:05Z – 2026-10-28T14:22:05Z · 36 requests in all
+  [1;92m✔[0m quality   every line readable
+
+[1;96mTASKS (experimental: windows you set; outcome and rating self-reported)[0m
+  note            Experimental. A task is a window you set: its figures are the requests
+                  of its project inside that window, not a measure of the work. Outcome
+                  and rating are yours.
+  attribution     by window: every request of the task's project from its start up to
+                  (not including) its end counts; sessions of other projects in the
+                  window are named and not counted
+  prices          snapshot 9b3513886e2475c5 as of 2026-10-28 · USD, amounts in EUR at
+                  its exchange rate · made-up prices for the synthetic demo model, not a
+                  price list
+
+[1m  t1 task 1 · variant plan-first · demo-app[0m
+  window          2026-10-28T09:00:00Z to 2026-10-28T09:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          692k · fresh 120 · cache read 416k · cache write 5m 274k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €1.81 [reconstructed]
+  outcome         done · rating 3 (self-reported)
+
+[1m  t2 task 2 · variant direct · demo-app[0m
+  window          2026-10-28T10:00:00Z to 2026-10-28T10:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          716k · fresh 120 · cache read 432k · cache write 5m 282k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €1.86 [reconstructed]
+  outcome         done · rating 4 (self-reported)
+
+[1m  t3 task 3 · variant plan-first · demo-app[0m
+  window          2026-10-28T11:00:00Z to 2026-10-28T11:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          734k · fresh 120 · cache read 444k · cache write 5m 288k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €1.90 [reconstructed]
+  outcome         done · rating 2 (self-reported)
+
+[1m  t4 task 4 · variant direct · demo-app[0m
+  window          2026-10-28T12:00:00Z to 2026-10-28T12:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          746k · fresh 120 · cache read 452k · cache write 5m 292k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €1.93 [reconstructed]
+  outcome         failed · rating 3 (self-reported)
+
+[1m  t5 task 5 · variant plan-first · demo-app[0m
+  window          2026-10-28T13:00:00Z to 2026-10-28T13:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          764k · fresh 120 · cache read 464k · cache write 5m 298k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €1.97 [reconstructed]
+  outcome         done · rating 4 (self-reported)
+
+[1m  t6 task 6 · variant direct · demo-app[0m
+  window          2026-10-28T14:00:00Z to 2026-10-28T14:30:00Z (30 min)
+  requests        6 (6 main, 0 sub-agent) in 1 session(s)
+  tokens          788k · fresh 120 · cache read 480k · cache write 5m 306k · 1h 0 ·
+                  output 2k
+  models          claude-demo (6)
+  cost            €2.02 [reconstructed]
+  outcome         done · rating 2 (self-reported)
+
+[1m  Variants[0m
+  direct          n = 3 · cost median €1.93 (€1.86 to €2.02) · tokens median 746k (716k
+                  to 788k) · duration median 30 min · requests median 6 · done 67%,
+                  failed 33%, abandoned 0%, unknown 0% · rating median 3 (3 rated)
+  plan-first      n = 3 · cost median €1.90 (€1.81 to €1.97) · tokens median 734k (692k
+                  to 764k) · duration median 30 min · requests median 6 · done 100%,
+                  failed 0%, abandoned 0%, unknown 0% · rating median 3 (3 rated)
+  statement       too few tasks to compare (n < 5)
+
+[1m  Not determinable[0m
+    task boundaries: set by you; the logs mark no task, so work outside the window or
+      in another tool is not in the figures
+    quality of the result: not in the logs; no lines of code, commits or productivity
+      score are read
+    outcome and rating: self-reported, as you stated them
+
+[2m  assumptions, hypotheses and how to test them: --explain[0m
