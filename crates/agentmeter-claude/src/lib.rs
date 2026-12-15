@@ -7,6 +7,7 @@
 //! that are not known are counted in [`ReadStats`], never fatal. Only usage fields are read;
 //! message content is skipped without being parsed.
 
+mod cache;
 pub mod instructions;
 pub mod probe;
 mod raw;
@@ -23,11 +24,14 @@ use raw::{
     RawAgentMeta, RawAgentResult, RawAttachment, RawBlock, RawCompact, RawLine, RawMessage,
     RawRunUsage, RawToolMessage, ToolContent,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Condvar, Mutex};
 
 /// Entry types that carry no usage and are expected in the logs. Anything else is counted as
 /// unknown so format drift shows up in the report.
@@ -98,31 +102,136 @@ pub fn read_with_progress(
     tools: bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> (Dataset, ToolData) {
-    let mut reader = Reader {
-        collect_tools: tools,
-        ..Reader::default()
-    };
-    let per_dir: Vec<(PathBuf, Vec<PathBuf>)> = config_dirs
-        .iter()
-        .map(|dir| {
-            let projects = dir.join("projects");
-            let mut files = Vec::new();
-            collect_files(&projects, &mut files);
-            (projects, files)
-        })
-        .collect();
-    let total = per_dir.iter().map(|(_, files)| files.len() as u64).sum();
+    let (dataset, tool_data, _) = read_cached(config_dirs, tools, None, progress);
+    (dataset, tool_data)
+}
+
+/// Like [`read_with_progress`], with the records of each log file kept in `cache_dir` (one
+/// file per log) and taken from there while the log's length and modification time are
+/// unchanged. The cache holds metadata only and is used only without `tools`; with `tools`, or
+/// without a directory, every file is read. The result is the same either way.
+pub fn read_cached(
+    config_dirs: &[PathBuf],
+    tools: bool,
+    cache_dir: Option<&Path>,
+    progress: &mut dyn FnMut(u64, u64),
+) -> (Dataset, ToolData, CacheStats) {
+    let cache = cache_dir.filter(|_| !tools).map(cache::Cache::open);
+    let mut reader = Reader::default();
+    let mut jobs = VecDeque::new();
+    let mut plan = Vec::new();
+    for dir in config_dirs {
+        let projects = dir.join("projects");
+        let mut files = Vec::new();
+        collect_files(&projects, &mut files);
+        for path in files {
+            let in_subagents = path
+                .strip_prefix(&projects)
+                .unwrap_or(&path)
+                .iter()
+                .any(|c| c == "subagents");
+            let (sender, receiver) = sync_channel(1);
+            jobs.push_back((path.clone(), in_subagents, sender));
+            plan.push((projects.clone(), path, receiver));
+        }
+    }
+    let total = plan.len() as u64;
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WORKERS)
+        .min(jobs.len());
+    let queue = Mutex::new(Queue {
+        jobs,
+        started: 0,
+        applied: 0,
+    });
+    let moved = Condvar::new();
     let mut done = 0;
     progress(done, total);
-    for (projects, files) in &per_dir {
-        for file in files {
-            reader.read_file(projects, file);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| work_queue(&queue, &moved, tools, cache.as_ref()));
+        }
+        for (projects, path, receiver) in plan {
+            // A worker that panicked drops its sender; the scope passes the panic on.
+            if let Ok(Some(file)) = receiver.recv() {
+                reader.apply(&projects, &path, file);
+            }
+            queue.lock().expect("queue lock").applied += 1;
+            moved.notify_all();
             done += 1;
             progress(done, total);
         }
-    }
+    });
+    let stats = cache.map_or_else(CacheStats::default, cache::Cache::finish);
     let tool_data = reader.tool_data();
-    (reader.finish(), tool_data)
+    (reader.finish(), tool_data, stats)
+}
+
+/// What the cache did in one read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Log files whose records came from the cache.
+    pub hits: u64,
+    /// Log files read and written to the cache.
+    pub stored: u64,
+    /// Cache files removed because their log was not read in this run.
+    pub removed: u64,
+}
+
+/// Most threads that read log files at once.
+const MAX_WORKERS: usize = 16;
+/// Files that may be started ahead of the one being applied; what waits is records, never the
+/// lines themselves.
+const FILES_AHEAD: usize = 256;
+
+/// The files not yet started, in reading order, and how far applying them is.
+struct Queue {
+    jobs: VecDeque<(PathBuf, bool, SyncSender<Option<FileRead>>)>,
+    started: usize,
+    applied: usize,
+}
+
+/// Takes files off the queue until it is empty, never more than [`FILES_AHEAD`] before the file
+/// being applied.
+fn work_queue(queue: &Mutex<Queue>, moved: &Condvar, tools: bool, cache: Option<&cache::Cache>) {
+    loop {
+        let (path, in_subagents, sender) = {
+            let mut queue = queue.lock().expect("queue lock");
+            while !queue.jobs.is_empty() && queue.started >= queue.applied + FILES_AHEAD {
+                queue = moved.wait(queue).expect("queue lock");
+            }
+            let Some(job) = queue.jobs.pop_front() else {
+                return;
+            };
+            queue.started += 1;
+            job
+        };
+        // A send fails only when the reader has gone; the result is not needed then.
+        let _ = sender.send(read_file(&path, in_subagents, tools, cache));
+    }
+}
+
+/// One log file as the apply stage needs it; `None` when it cannot be opened.
+fn read_file(
+    path: &Path,
+    in_subagents: bool,
+    tools: bool,
+    cache: Option<&cache::Cache>,
+) -> Option<FileRead> {
+    let file = File::open(path).ok()?;
+    let file_stem = path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let records = match cache {
+        Some(cache) => cache.get_or_extract(path, in_subagents, file, |file| {
+            extract(file, &file_stem, in_subagents, false)
+        }),
+        None => extract(file, &file_stem, in_subagents, tools),
+    };
+    // Not cached: tiny, and may change without the log changing.
+    let meta = in_subagents.then(|| read_agent_meta(path));
+    Some(FileRead { records, meta })
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -149,56 +258,29 @@ fn token_sum(r: &Request) -> u64 {
     r.context() + r.output
 }
 
-struct Entry {
-    request: Request,
-    message_id: String,
+/// A read log file: its records and, for an agent's log, the meta file beside it.
+struct FileRead {
+    records: Records,
+    meta: Option<RawAgentMeta>,
 }
 
-#[derive(Default)]
-struct Reader {
-    stats: ReadStats,
-    /// Best copy per (message id, request id).
-    by_key: HashMap<(String, String), Entry>,
-    /// Requests without a message id cannot be matched.
-    keyless: Vec<Request>,
-    compactions: Vec<Compaction>,
-    files: Vec<String>,
-    session_starts: Vec<SessionStart>,
-    agent_links: Vec<AgentLink>,
-    /// The parent agent an agent's meta file names, by the agent's log file index.
-    meta_parents: HashMap<usize, String>,
-    /// Reasons the log gives for cache misses, by message id.
-    cache_misses: BTreeMap<String, CacheMiss>,
-    /// Finished agent runs by (agent, end, duration): a resumed session copies the records.
-    agent_runs: HashSet<(Option<String>, i64, u64)>,
-    source: usize,
-    /// `--tool-calls`: open message content for tool calls and results.
-    collect_tools: bool,
-    calls: HashMap<String, ToolEvent>,
-    results: HashMap<String, (ToolStatus, Option<u64>)>,
-    tool_seq: u64,
-    tool_duplicates: u64,
-    /// `cost-state` per session: the totals are cumulative, so the largest cost per model is the
-    /// last state. Never summed over entries.
-    cost_states: BTreeMap<String, CostState>,
-}
-
-#[derive(Default)]
-struct CostState {
-    by_model: BTreeMap<String, ToolModelState>,
-    unknown_model_cost: bool,
-    start_ms: Option<i64>,
-    end_ms: Option<i64>,
-}
-
-/// What one file showed about how it begins.
-#[derive(Default)]
-struct FileFacts {
-    /// Time of the latest line with a timestamp: where a `cost-state` entry, which has none,
-    /// was written.
-    last_time_ms: Option<i64>,
+/// What one log file holds for the reader, in line order, built without any state shared
+/// between files. Metadata only: ids, times, models, token counts, sizes, never message
+/// content. The tool calls (`--tool-calls`) are the exception and are never cached.
+#[derive(Default, Serialize, Deserialize)]
+struct Records {
+    lines: u64,
+    skipped_lines: u64,
+    /// Versions in the order first seen, with their line counts.
+    versions: Vec<(String, u64)>,
+    unknown_types: BTreeMap<String, u64>,
+    unknown_usage_fields: BTreeMap<String, u64>,
+    requests_with_ttl_split: u64,
+    requests_flat_cache: u64,
+    compactions_without_post_tokens: u64,
+    cost_state_entries: u64,
     usage_lines: u64,
-    /// `parentUuid` of the first user or assistant line; `None` until one was seen.
+    /// `parentUuid` of the first user or assistant line was empty; `None` until one was seen.
     first_message_is_root: Option<bool>,
     /// Lines carry a session id other than the file name: resume or fork copied history.
     foreign_session: bool,
@@ -207,213 +289,229 @@ struct FileFacts {
     /// `entrypoint` and `cwd` of the first line that has them.
     entrypoint: Option<String>,
     cwd: Option<String>,
+    /// Usage lines, copies of one response (message id, request id) merged into the best one at
+    /// the place of the first; a copy elsewhere is merged when the file is applied.
+    usages: Vec<Usage>,
+    /// Copies merged in this file.
+    duplicates_merged: u64,
+    cache_misses: Vec<(String, String, Option<u64>)>,
+    compactions: Vec<CompactionRecord>,
+    /// (agent, end, duration) of finished agent runs.
+    agent_runs: Vec<(Option<String>, i64, u64)>,
+    cost_states: Vec<CostStateRecord>,
+    #[serde(skip)]
+    tool_calls: Vec<ToolEvent>,
+    #[serde(skip)]
+    tool_results: Vec<(String, ToolStatus, Option<u64>)>,
+    /// Where each (message id, request id) stands in `usages`; only while the file is read.
+    #[serde(skip)]
+    usage_at: HashMap<(String, String), usize>,
 }
 
-impl Reader {
-    fn read_file(&mut self, projects: &Path, path: &Path) {
-        let Ok(file) = File::open(path) else {
-            return;
+/// A usage line as a [`Request`] without project and source, which the file's place gives.
+#[derive(Serialize, Deserialize)]
+struct Usage {
+    session: String,
+    message_id: String,
+    request_id: String,
+    time_ms: i64,
+    model: String,
+    sub: bool,
+    fresh: u64,
+    cache_read: u64,
+    cache_write_5m: u64,
+    cache_write_1h: u64,
+    output: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thinking: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inference_geo: Option<String>,
+    web_search: u64,
+}
+
+impl Usage {
+    /// The order of [`token_sum`] with the main conversation first: which copy is the best.
+    fn rank(&self) -> (bool, u64) {
+        (
+            !self.sub,
+            self.fresh + self.cache_read + self.cache_write_5m + self.cache_write_1h + self.output,
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CompactionRecord {
+    session: String,
+    event_id: String,
+    time_ms: i64,
+    tokens_before: u64,
+    tokens_after: Option<u64>,
+    auto: bool,
+}
+
+/// One `cost-state` line, missing figures as zero.
+#[derive(Serialize, Deserialize)]
+struct CostStateRecord {
+    session: String,
+    unknown_model_cost: bool,
+    start_ms: Option<i64>,
+    /// Time of the latest line with a timestamp before it.
+    written_ms: Option<i64>,
+    models: Vec<(String, ModelCostRecord)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ModelCostRecord {
+    /// The cost as the bits of the `f64`, so that it reads back exactly.
+    cost_bits: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    cache_write_5m: Option<u64>,
+    cache_write_1h: Option<u64>,
+}
+
+/// Reads one log file into its records. `in_subagents` and `file_stem` come from the file's
+/// path; nothing outside the file is looked at.
+fn extract(file: File, file_stem: &str, in_subagents: bool, tools: bool) -> Records {
+    let mut records = Records::default();
+    // Time of the latest line with a timestamp: where a `cost-state` entry, which has none,
+    // was written.
+    let mut last_time_ms = None;
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buffer.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        records.lines += 1;
+        let Ok(line) = serde_json::from_slice::<RawLine>(&buffer) else {
+            records.skipped_lines += 1;
+            continue;
         };
-        self.stats.files += 1;
-        let source = self.source;
-        self.source += 1;
-
-        let relative = path.strip_prefix(projects).unwrap_or(path);
-        // The project is the directory under `projects/`, never the working directory in the
-        // lines: sub-agents and worktrees run in directories of their own.
-        let project = relative
-            .iter()
-            .next()
-            .filter(|_| relative.components().count() > 1)
-            .map_or_else(
-                || "unknown".to_owned(),
-                |c| project_name(&c.to_string_lossy()),
-            );
-        self.files.push(relative.to_string_lossy().into_owned());
-        let in_subagents = relative.iter().any(|c| c == "subagents");
-        let file_stem = path
-            .file_stem()
-            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-
-        let mut facts = FileFacts::default();
-        let mut reader = BufReader::new(file);
-        let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+        if let Some(version) = line.version.as_deref() {
+            match records.versions.iter_mut().find(|(v, _)| v == version) {
+                Some((_, count)) => *count += 1,
+                None => records.versions.push((version.to_owned(), 1)),
             }
-            if buffer.iter().all(u8::is_ascii_whitespace) {
-                continue;
+        }
+        if let Some(time) = line.timestamp.as_deref().and_then(parse_iso_ms) {
+            last_time_ms = Some(time);
+        }
+        let session = line
+            .session_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| file_stem.to_owned());
+        let sub = in_subagents || line.is_sidechain.unwrap_or(false);
+        if !in_subagents {
+            if matches!(line.kind.as_deref(), Some("user" | "assistant")) {
+                records
+                    .first_message_is_root
+                    .get_or_insert(line.parent_uuid.is_none());
             }
-            self.stats.lines += 1;
-            let Ok(line) = serde_json::from_slice::<RawLine>(&buffer) else {
-                self.stats.skipped_lines += 1;
-                continue;
-            };
-            if let Some(version) = line.version.as_deref() {
-                self.stats.note_version(version);
+            if records.entrypoint.is_none() {
+                records.entrypoint = line.entrypoint.clone().filter(|e| !e.is_empty());
             }
-            if let Some(time) = line.timestamp.as_deref().and_then(parse_iso_ms) {
-                facts.last_time_ms = Some(time);
+            if records.cwd.is_none() {
+                records.cwd = line.cwd.clone().filter(|c| !c.is_empty());
             }
-            let session = line
+            if line
                 .session_id
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| file_stem.clone());
-            let project = project.clone();
-            let sub = in_subagents || line.is_sidechain.unwrap_or(false);
-            if !in_subagents {
-                if matches!(line.kind.as_deref(), Some("user" | "assistant")) {
-                    facts
-                        .first_message_is_root
-                        .get_or_insert(line.parent_uuid.is_none());
-                }
-                if facts.entrypoint.is_none() {
-                    facts.entrypoint = line.entrypoint.clone().filter(|e| !e.is_empty());
-                }
-                if facts.cwd.is_none() {
-                    facts.cwd = line.cwd.clone().filter(|c| !c.is_empty());
-                }
-                if line
-                    .session_id
-                    .as_deref()
-                    .is_some_and(|s| !s.is_empty() && s != file_stem)
-                {
-                    facts.foreign_session = true;
-                    if facts.parent.is_none() {
-                        facts.parent = line.session_id.clone();
-                    }
-                }
-            }
-
-            match line.kind.as_deref() {
-                Some("assistant") => {
-                    if self.collect_tools {
-                        self.tool_uses(&line, &session, &project, source, sub);
-                    }
-                    self.assistant(&line, session, project, source, sub, &mut facts);
-                }
-                Some("user") => {
-                    self.agent_result(&line);
-                    if self.collect_tools {
-                        self.tool_results(&line);
-                    }
-                }
-                Some("attachment") => self.run_notice(&line),
-                Some("system") => self.system(&line, session, project, source),
-                Some("cost-state") => self.cost_state(&line, session, facts.last_time_ms),
-                Some(kind) if KNOWN_TYPES.contains(&kind) => {}
-                Some(kind) => *self.stats.unknown_types.entry(kind.to_owned()).or_default() += 1,
-                None => {
-                    *self
-                        .stats
-                        .unknown_types
-                        .entry("(none)".to_owned())
-                        .or_default() += 1
+                .as_deref()
+                .is_some_and(|s| !s.is_empty() && s != file_stem)
+            {
+                records.foreign_session = true;
+                if records.parent.is_none() {
+                    records.parent = line.session_id.clone();
                 }
             }
         }
-        self.stats.files_without_usage += u64::from(facts.usage_lines == 0);
-        if in_subagents {
-            // `<project>/<session>/subagents/<agent>.jsonl`: the session folder names the parent.
-            let parts: Vec<_> = relative.iter().collect();
-            let parent = parts
-                .iter()
-                .position(|c| *c == "subagents")
-                .filter(|at| *at >= 2)
-                .map(|at| parts[at - 1].to_string_lossy().into_owned());
-            let meta = read_agent_meta(path);
-            if let Some(id) = meta.parent_agent_id.filter(|id| !id.is_empty()) {
-                self.meta_parents.insert(source, agent_name(&id));
+
+        match line.kind.as_deref() {
+            Some("assistant") => {
+                if tools {
+                    records.tool_uses(&line, &session, sub);
+                }
+                records.assistant(&line, session, sub);
             }
-            self.agent_links.push(AgentLink {
-                source,
-                agent: file_stem,
-                basis: parent.as_ref().map(|_| "session_folder"),
-                parent,
-                agent_type: meta.agent_type.filter(|t| !t.is_empty()),
-                spawn_depth: meta.spawn_depth,
-                requested_model: meta
-                    .model
-                    .and_then(|m| m.as_str().map(str::to_owned))
-                    .filter(|m| !m.is_empty()),
-            });
-        } else {
-            let reason = if facts.foreign_session {
-                Some("inherited-history")
-            } else if facts.first_message_is_root != Some(true) {
-                Some("no-log-start")
-            } else {
-                None
-            };
-            self.session_starts.push(SessionStart {
-                session: file_stem,
-                source,
-                clean: reason.is_none(),
-                reason,
-                entrypoint: facts.entrypoint,
-                cwd: facts.cwd,
-                parent: facts.parent,
-            });
+            Some("user") => {
+                records.agent_result(&line);
+                if tools {
+                    records.tool_results(&line);
+                }
+            }
+            Some("attachment") => records.run_notice(&line, tools),
+            Some("system") => records.system(&line, session),
+            Some("cost-state") => records.cost_state(&line, session, last_time_ms),
+            Some(kind) if KNOWN_TYPES.contains(&kind) => {}
+            Some(kind) => *records.unknown_types.entry(kind.to_owned()).or_default() += 1,
+            None => {
+                *records
+                    .unknown_types
+                    .entry("(none)".to_owned())
+                    .or_default() += 1
+            }
         }
     }
+    records
+}
 
+impl Records {
     /// A `cost-state` line: the tool's own cumulative cost per model for the session.
     fn cost_state(&mut self, line: &RawLine, session: String, written_ms: Option<i64>) {
-        self.stats.cost_state_entries += 1;
-        let state = self.cost_states.entry(session).or_default();
-        state.unknown_model_cost |= line.has_unknown_model_cost.unwrap_or(false);
-        // Each process restarts the counter; the latest entry holds the latest process's figures.
-        if let Some(start) = line.start_time.as_ref().and_then(serde_json::Value::as_i64) {
-            state.start_ms = Some(state.start_ms.map_or(start, |s| s.max(start)));
-        }
-        if let Some(written) = written_ms {
-            state.end_ms = Some(state.end_ms.map_or(written, |e| e.max(written)));
-        }
-        for (model, usage) in line.model_usage.iter().flatten() {
-            // Cumulative: the largest value of each field is the last state.
-            let at = state.by_model.entry(model.clone()).or_default();
-            at.cost_usd = at.cost_usd.max(usage.cost_usd.unwrap_or(0.0));
-            at.input = at.input.max(usage.input.unwrap_or(0));
-            at.output = at.output.max(usage.output.unwrap_or(0));
-            at.cache_read = at.cache_read.max(usage.cache_read.unwrap_or(0));
-            at.cache_write = at.cache_write.max(usage.cache_creation.unwrap_or(0));
-            let max = |old: Option<u64>, new: Option<u64>| match (old, new) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            at.cache_write_5m = max(at.cache_write_5m, usage.cache_creation_5m);
-            at.cache_write_1h = max(at.cache_write_1h, usage.cache_creation_1h);
-        }
+        self.cost_state_entries += 1;
+        self.cost_states.push(CostStateRecord {
+            session,
+            unknown_model_cost: line.has_unknown_model_cost.unwrap_or(false),
+            start_ms: line.start_time.as_ref().and_then(serde_json::Value::as_i64),
+            written_ms,
+            models: line
+                .model_usage
+                .iter()
+                .flatten()
+                .map(|(model, usage)| {
+                    (
+                        model.clone(),
+                        ModelCostRecord {
+                            cost_bits: usage.cost_usd.unwrap_or(0.0).to_bits(),
+                            input: usage.input.unwrap_or(0),
+                            output: usage.output.unwrap_or(0),
+                            cache_read: usage.cache_read.unwrap_or(0),
+                            cache_write: usage.cache_creation.unwrap_or(0),
+                            cache_write_5m: usage.cache_creation_5m,
+                            cache_write_1h: usage.cache_creation_1h,
+                        },
+                    )
+                })
+                .collect(),
+        });
     }
 
-    fn assistant(
-        &mut self,
-        line: &RawLine,
-        session: String,
-        project: String,
-        source: usize,
-        sub: bool,
-        facts: &mut FileFacts,
-    ) {
+    fn assistant(&mut self, line: &RawLine, session: String, sub: bool) {
         let Some(message) = line
             .message
             .and_then(|raw| serde_json::from_str::<RawMessage>(raw.get()).ok())
         else {
-            self.stats.skipped_lines += 1;
+            self.skipped_lines += 1;
             return;
         };
         let Some(usage) = message.usage else {
             return;
         };
         let Some(time_ms) = line.timestamp.as_deref().and_then(parse_iso_ms) else {
-            self.stats.skipped_lines += 1;
+            self.skipped_lines += 1;
             return;
         };
-        facts.usage_lines += 1;
+        self.usage_lines += 1;
         if let (Some(id), Some(miss)) = (
             message.id.as_deref().filter(|id| !id.is_empty()),
             message
@@ -426,18 +524,11 @@ impl Reader {
                     ))
                 }),
         ) {
-            self.cache_misses.entry(id.to_owned()).or_insert(CacheMiss {
-                reason: miss.0,
-                missed_tokens: miss.1,
-            });
+            self.cache_misses.push((id.to_owned(), miss.0, miss.1));
         }
         for field in usage.rest.keys() {
             if !KNOWN_USAGE_FIELDS.contains(&field.as_str()) {
-                *self
-                    .stats
-                    .unknown_usage_fields
-                    .entry(field.clone())
-                    .or_default() += 1;
+                *self.unknown_usage_fields.entry(field.clone()).or_default() += 1;
             }
         }
 
@@ -452,20 +543,30 @@ impl Reader {
             Some((five, hour)) if split => (five, hour),
             _ => (flat, 0),
         };
-        let request = Request {
+        let fresh = usage.input_tokens.unwrap_or(0);
+        let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
+        let output = usage.output_tokens.unwrap_or(0);
+        // Placeholder lines without any usage (synthetic messages) are not requests.
+        if fresh + cache_read + write_5m + write_1h + output == 0 {
+            return;
+        }
+        if split {
+            self.requests_with_ttl_split += 1;
+        } else {
+            self.requests_flat_cache += 1;
+        }
+        let usage = Usage {
             session,
-            project,
-            source,
-            message_id: message.id.clone().unwrap_or_default(),
+            message_id: message.id.unwrap_or_default(),
+            request_id: line.request_id.clone().unwrap_or_default(),
             time_ms,
             model: message.model.unwrap_or_default(),
             sub,
-            fresh: usage.input_tokens.unwrap_or(0),
-            cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+            fresh,
+            cache_read,
             cache_write_5m: write_5m,
             cache_write_1h: write_1h,
-            output: usage.output_tokens.unwrap_or(0),
-            window: None,
+            output,
             thinking: usage.output_tokens_details.and_then(|d| d.thinking_tokens),
             speed: usage.speed.filter(|s| !s.is_empty()),
             inference_geo: usage.inference_geo.filter(|g| !g.is_empty()),
@@ -474,52 +575,30 @@ impl Reader {
                 .and_then(|t| t.web_search_requests)
                 .unwrap_or(0),
         };
-        // Placeholder lines without any usage (synthetic messages) are not requests.
-        if token_sum(&request) == 0 {
+        if usage.message_id.is_empty() {
+            self.usages.push(usage);
             return;
         }
-        if split {
-            self.stats.requests_with_ttl_split += 1;
-        } else {
-            self.stats.requests_flat_cache += 1;
-        }
-        let Some(id) = message.id.filter(|id| !id.is_empty()) else {
-            self.keyless.push(request);
-            return;
-        };
-        let key = (id.clone(), line.request_id.clone().unwrap_or_default());
-        match self.by_key.get_mut(&key) {
-            Some(known) => {
-                self.stats.duplicates_merged += 1;
-                // The main conversation wins over a sub-agent copy, then the larger total.
-                let better = (!request.sub, token_sum(&request))
-                    > (!known.request.sub, token_sum(&known.request));
-                if better {
-                    known.request = request;
+        // The same choice as across files: the main conversation wins over a sub-agent copy,
+        // then the larger total, else the first.
+        let key = (usage.message_id.clone(), usage.request_id.clone());
+        match self.usage_at.get(&key) {
+            Some(&at) => {
+                self.duplicates_merged += 1;
+                if usage.rank() > self.usages[at].rank() {
+                    self.usages[at] = usage;
                 }
             }
             None => {
-                self.by_key.insert(
-                    key,
-                    Entry {
-                        request,
-                        message_id: id,
-                    },
-                );
+                self.usage_at.insert(key, self.usages.len());
+                self.usages.push(usage);
             }
         }
     }
 
-    /// `tool_use` blocks of an assistant line. Streaming copies and sub-agent replays repeat a
-    /// call id: the main conversation's copy wins, else the first.
-    fn tool_uses(
-        &mut self,
-        line: &RawLine,
-        session: &str,
-        project: &str,
-        source: usize,
-        sub: bool,
-    ) {
+    /// `tool_use` blocks of an assistant line, in order; source, project and sequence number
+    /// are set when the file is applied.
+    fn tool_uses(&mut self, line: &RawLine, session: &str, sub: bool) {
         let (Some(raw), Some(time_ms)) = (
             line.message,
             line.timestamp.as_deref().and_then(parse_iso_ms),
@@ -539,29 +618,9 @@ impl Reader {
             let (Some(id), Some(name)) = (block.id.clone(), block.name.clone()) else {
                 continue;
             };
-            self.tool_seq += 1;
-            let event = tool_event(
-                &block,
-                id.clone(),
-                name,
-                session,
-                project,
-                source,
-                sub,
-                self.tool_seq,
-                time_ms,
-            );
-            match self.calls.get(&id) {
-                Some(known) => {
-                    self.tool_duplicates += 1;
-                    if known.sub && !event.sub {
-                        self.calls.insert(id, event);
-                    }
-                }
-                None => {
-                    self.calls.insert(id, event);
-                }
-            }
+            self.tool_calls.push(tool_event(
+                &block, id, name, session, "", 0, sub, 0, time_ms,
+            ));
         }
     }
 
@@ -584,13 +643,13 @@ impl Reader {
             return;
         };
         self.agent_runs
-            .insert((Some(agent_name(&id)), end_ms, duration_ms));
+            .push((Some(agent_name(&id)), end_ms, duration_ms));
     }
 
     /// The notice that a background agent finished. Its figures are structured; the agent's id
     /// stands only in the notice text, which is searched for it when tool calls are read and
     /// otherwise left unopened.
-    fn run_notice(&mut self, line: &RawLine) {
+    fn run_notice(&mut self, line: &RawLine, tools: bool) {
         let Some(raw) = line.attachment else {
             return;
         };
@@ -618,10 +677,10 @@ impl Reader {
         };
         let agent = a
             .prompt
-            .filter(|_| self.collect_tools)
+            .filter(|_| tools)
             .and_then(|p| task_id(p.get()))
             .map(agent_name);
-        self.agent_runs.insert((agent, end_ms, duration_ms));
+        self.agent_runs.push((agent, end_ms, duration_ms));
     }
 
     /// `tool_result` blocks of a user line: status and size only.
@@ -648,7 +707,285 @@ impl Reader {
                 None => ToolStatus::Unknown,
             };
             let bytes = block.content.as_ref().map(raw::ResultContent::text_bytes);
+            self.tool_results.push((id, status, bytes));
+        }
+    }
+
+    fn system(&mut self, line: &RawLine, session: String) {
+        let Some(raw) = line.compact_metadata else {
+            return;
+        };
+        let Ok(meta) = serde_json::from_str::<RawCompact>(raw.get()) else {
+            self.skipped_lines += 1;
+            return;
+        };
+        let (Some(before), Some(time_ms)) = (
+            meta.pre_tokens,
+            line.timestamp.as_deref().and_then(parse_iso_ms),
+        ) else {
+            self.skipped_lines += 1;
+            return;
+        };
+        self.compactions_without_post_tokens += u64::from(meta.post_tokens.is_none());
+        self.compactions.push(CompactionRecord {
+            session,
+            event_id: line.uuid.clone().unwrap_or_default(),
+            time_ms,
+            tokens_before: before,
+            tokens_after: meta.post_tokens,
+            auto: meta.trigger.as_deref() != Some("manual"),
+        });
+    }
+}
+
+struct Entry {
+    request: Request,
+    message_id: String,
+}
+
+#[derive(Default)]
+struct Reader {
+    stats: ReadStats,
+    /// Best copy per (message id, request id).
+    by_key: HashMap<(String, String), Entry>,
+    /// Requests without a message id cannot be matched.
+    keyless: Vec<Request>,
+    compactions: Vec<Compaction>,
+    files: Vec<String>,
+    session_starts: Vec<SessionStart>,
+    agent_links: Vec<AgentLink>,
+    /// The parent agent an agent's meta file names, by the agent's log file index.
+    meta_parents: HashMap<usize, String>,
+    /// Reasons the log gives for cache misses, by message id.
+    cache_misses: BTreeMap<String, CacheMiss>,
+    /// Finished agent runs by (agent, end, duration): a resumed session copies the records.
+    agent_runs: HashSet<(Option<String>, i64, u64)>,
+    source: usize,
+    calls: HashMap<String, ToolEvent>,
+    results: HashMap<String, (ToolStatus, Option<u64>)>,
+    tool_seq: u64,
+    tool_duplicates: u64,
+    /// `cost-state` per session: the totals are cumulative, so the largest cost per model is the
+    /// last state. Never summed over entries.
+    cost_states: BTreeMap<String, CostState>,
+}
+
+#[derive(Default)]
+struct CostState {
+    by_model: BTreeMap<String, ToolModelState>,
+    unknown_model_cost: bool,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+}
+
+impl Reader {
+    /// Applies one file's records in reading order: everything that depends on other files.
+    fn apply(&mut self, projects: &Path, path: &Path, file: FileRead) {
+        let FileRead { records, meta } = file;
+        self.stats.files += 1;
+        let source = self.source;
+        self.source += 1;
+
+        let relative = path.strip_prefix(projects).unwrap_or(path);
+        // The project is the directory under `projects/`, never the working directory in the
+        // lines: sub-agents and worktrees run in directories of their own.
+        let project = relative
+            .iter()
+            .next()
+            .filter(|_| relative.components().count() > 1)
+            .map_or_else(
+                || "unknown".to_owned(),
+                |c| project_name(&c.to_string_lossy()),
+            );
+        self.files.push(relative.to_string_lossy().into_owned());
+        let file_stem = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+
+        self.stats.lines += records.lines;
+        self.stats.skipped_lines += records.skipped_lines;
+        for (version, count) in &records.versions {
+            // Seen again, a version changes nothing but the placeholder count.
+            let placeholders = self.stats.placeholder_version_entries;
+            self.stats.note_version(version);
+            if self.stats.placeholder_version_entries != placeholders {
+                self.stats.placeholder_version_entries += count - 1;
+            }
+        }
+        for (kind, count) in records.unknown_types {
+            *self.stats.unknown_types.entry(kind).or_default() += count;
+        }
+        for (field, count) in records.unknown_usage_fields {
+            *self.stats.unknown_usage_fields.entry(field).or_default() += count;
+        }
+        self.stats.requests_with_ttl_split += records.requests_with_ttl_split;
+        self.stats.requests_flat_cache += records.requests_flat_cache;
+        self.stats.compactions_without_post_tokens += records.compactions_without_post_tokens;
+        self.stats.cost_state_entries += records.cost_state_entries;
+        for (id, reason, missed_tokens) in records.cache_misses {
+            self.cache_misses.entry(id).or_insert(CacheMiss {
+                reason,
+                missed_tokens,
+            });
+        }
+        self.stats.duplicates_merged += records.duplicates_merged;
+        for usage in records.usages {
+            self.usage(usage, &project, source);
+        }
+        self.agent_runs.extend(records.agent_runs);
+        for c in records.compactions {
+            self.compactions.push(Compaction {
+                session: c.session,
+                project: project.clone(),
+                source,
+                event_id: c.event_id,
+                time_ms: c.time_ms,
+                tokens_before: c.tokens_before,
+                tokens_after: c.tokens_after,
+                auto: Some(c.auto),
+            });
+        }
+        for state in records.cost_states {
+            self.cost_state(state);
+        }
+        for mut event in records.tool_calls {
+            self.tool_seq += 1;
+            event.seq = self.tool_seq;
+            event.source = source;
+            event.project.clone_from(&project);
+            match self.calls.get(&event.call_id) {
+                Some(known) => {
+                    self.tool_duplicates += 1;
+                    if known.sub && !event.sub {
+                        self.calls.insert(event.call_id.clone(), event);
+                    }
+                }
+                None => {
+                    self.calls.insert(event.call_id.clone(), event);
+                }
+            }
+        }
+        for (id, status, bytes) in records.tool_results {
             self.results.entry(id).or_insert((status, bytes));
+        }
+
+        self.stats.files_without_usage += u64::from(records.usage_lines == 0);
+        if let Some(meta) = meta {
+            // `<project>/<session>/subagents/<agent>.jsonl`: the session folder names the parent.
+            let parts: Vec<_> = relative.iter().collect();
+            let parent = parts
+                .iter()
+                .position(|c| *c == "subagents")
+                .filter(|at| *at >= 2)
+                .map(|at| parts[at - 1].to_string_lossy().into_owned());
+            if let Some(id) = meta.parent_agent_id.filter(|id| !id.is_empty()) {
+                self.meta_parents.insert(source, agent_name(&id));
+            }
+            self.agent_links.push(AgentLink {
+                source,
+                agent: file_stem,
+                basis: parent.as_ref().map(|_| "session_folder"),
+                parent,
+                agent_type: meta.agent_type.filter(|t| !t.is_empty()),
+                spawn_depth: meta.spawn_depth,
+                requested_model: meta
+                    .model
+                    .and_then(|m| m.as_str().map(str::to_owned))
+                    .filter(|m| !m.is_empty()),
+            });
+        } else {
+            let reason = if records.foreign_session {
+                Some("inherited-history")
+            } else if records.first_message_is_root != Some(true) {
+                Some("no-log-start")
+            } else {
+                None
+            };
+            self.session_starts.push(SessionStart {
+                session: file_stem,
+                source,
+                clean: reason.is_none(),
+                reason,
+                entrypoint: records.entrypoint,
+                cwd: records.cwd,
+                parent: records.parent,
+            });
+        }
+    }
+
+    /// A `cost-state` entry: cumulative, so the largest value of each field is the last state.
+    fn cost_state(&mut self, record: CostStateRecord) {
+        let state = self.cost_states.entry(record.session).or_default();
+        state.unknown_model_cost |= record.unknown_model_cost;
+        // Each process restarts the counter; the latest entry holds the latest process's figures.
+        if let Some(start) = record.start_ms {
+            state.start_ms = Some(state.start_ms.map_or(start, |s| s.max(start)));
+        }
+        if let Some(written) = record.written_ms {
+            state.end_ms = Some(state.end_ms.map_or(written, |e| e.max(written)));
+        }
+        for (model, usage) in record.models {
+            let at = state.by_model.entry(model).or_default();
+            at.cost_usd = at.cost_usd.max(f64::from_bits(usage.cost_bits));
+            at.input = at.input.max(usage.input);
+            at.output = at.output.max(usage.output);
+            at.cache_read = at.cache_read.max(usage.cache_read);
+            at.cache_write = at.cache_write.max(usage.cache_write);
+            let max = |old: Option<u64>, new: Option<u64>| match (old, new) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            at.cache_write_5m = max(at.cache_write_5m, usage.cache_write_5m);
+            at.cache_write_1h = max(at.cache_write_1h, usage.cache_write_1h);
+        }
+    }
+
+    /// A usage line: streaming snapshots and copies of one response are merged into the best.
+    fn usage(&mut self, usage: Usage, project: &str, source: usize) {
+        let request = Request {
+            session: usage.session,
+            project: project.to_owned(),
+            source,
+            message_id: usage.message_id,
+            time_ms: usage.time_ms,
+            model: usage.model,
+            sub: usage.sub,
+            fresh: usage.fresh,
+            cache_read: usage.cache_read,
+            cache_write_5m: usage.cache_write_5m,
+            cache_write_1h: usage.cache_write_1h,
+            output: usage.output,
+            window: None,
+            thinking: usage.thinking,
+            speed: usage.speed,
+            inference_geo: usage.inference_geo,
+            web_search: usage.web_search,
+        };
+        if request.message_id.is_empty() {
+            self.keyless.push(request);
+            return;
+        }
+        let key = (request.message_id.clone(), usage.request_id);
+        match self.by_key.get_mut(&key) {
+            Some(known) => {
+                self.stats.duplicates_merged += 1;
+                // The main conversation wins over a sub-agent copy, then the larger total.
+                let better = (!request.sub, token_sum(&request))
+                    > (!known.request.sub, token_sum(&known.request));
+                if better {
+                    known.request = request;
+                }
+            }
+            None => {
+                let message_id = request.message_id.clone();
+                self.by_key.insert(
+                    key,
+                    Entry {
+                        request,
+                        message_id,
+                    },
+                );
+            }
         }
     }
 
@@ -682,34 +1019,6 @@ impl Reader {
             has_status: true,
             has_sizes: true,
         }
-    }
-
-    fn system(&mut self, line: &RawLine, session: String, project: String, source: usize) {
-        let Some(raw) = line.compact_metadata else {
-            return;
-        };
-        let Ok(meta) = serde_json::from_str::<RawCompact>(raw.get()) else {
-            self.stats.skipped_lines += 1;
-            return;
-        };
-        let (Some(before), Some(time_ms)) = (
-            meta.pre_tokens,
-            line.timestamp.as_deref().and_then(parse_iso_ms),
-        ) else {
-            self.stats.skipped_lines += 1;
-            return;
-        };
-        self.stats.compactions_without_post_tokens += u64::from(meta.post_tokens.is_none());
-        self.compactions.push(Compaction {
-            session,
-            project,
-            source,
-            event_id: line.uuid.clone().unwrap_or_default(),
-            time_ms,
-            tokens_before: before,
-            tokens_after: meta.post_tokens,
-            auto: Some(meta.trigger.as_deref() != Some("manual")),
-        });
     }
 
     fn finish(mut self) -> Dataset {

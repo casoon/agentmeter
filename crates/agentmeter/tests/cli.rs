@@ -19,8 +19,12 @@ fn run_both(claude: &str, codex: &str, args: &[&str]) -> Output {
         .env("CODEX_HOME", fixtures().join(codex))
         // `--probe` never starts the real claude in a test.
         .env("AGENTMETER_CLAUDE", fixtures().join("probe/claude"))
-        // A daily file of the real home is never read by a test.
-        .env("AGENTMETER_DATA_DIR", fixtures().join("no-data-dir"))
+        // A daily file of the real home is never read by a test, and the read cache is written
+        // outside the repository.
+        .env(
+            "AGENTMETER_DATA_DIR",
+            std::env::temp_dir().join(format!("agentmeter-cli-data-{}", std::process::id())),
+        )
         .env_remove("NO_COLOR")
         .output()
         .unwrap()
@@ -1866,9 +1870,12 @@ fn captures_are_made_listed_compared_and_deleted_on_request_only() {
         );
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    // Nothing is stored unless asked for.
+    // Nothing is stored unless asked for; the read cache is no capture.
     json(&["--json"]);
-    assert!(!store.exists());
+    let stored: Vec<_> = std::fs::read_dir(&store)
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert_eq!(stored, ["cache"]);
     assert_eq!(
         json(&["--captures", "--json"])["captures"]
             .as_array()
