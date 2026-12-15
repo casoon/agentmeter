@@ -2523,6 +2523,49 @@ fn window_label(w: &agentmeter_core::limits::RateWindow) -> String {
     format!("{} {length}", w.limit)
 }
 
+/// Above this many day rows the summary shows months.
+const MAX_DAY_ROWS: usize = 31;
+
+/// One row of the summary's day or month table.
+struct PeriodRow {
+    label: String,
+    requests: u64,
+    input: u64,
+    cache_read_pct: f64,
+    compactions: u64,
+}
+
+/// The day rows summed per calendar month (the dates are UTC already).
+fn month_rows(days: &[agentmeter_core::report::DayRow]) -> Vec<PeriodRow> {
+    let mut rows: Vec<PeriodRow> = Vec::new();
+    // Cache read tokens per month, from each day's share, to weight the month's share.
+    let mut cache_read: Vec<f64> = Vec::new();
+    for d in days {
+        let month = &d.date[..7];
+        if rows.last().is_none_or(|r| r.label != month) {
+            rows.push(PeriodRow {
+                label: month.to_owned(),
+                requests: 0,
+                input: 0,
+                cache_read_pct: 0.0,
+                compactions: 0,
+            });
+            cache_read.push(0.0);
+        }
+        let (row, read) = (rows.last_mut().unwrap(), cache_read.last_mut().unwrap());
+        row.requests += d.requests;
+        row.input += d.input;
+        row.compactions += d.compactions;
+        *read += d.cache_read_pct * d.input as f64 / 100.0;
+    }
+    for (row, read) in rows.iter_mut().zip(cache_read) {
+        if row.input > 0 {
+            row.cache_read_pct = read * 100.0 / row.input as f64;
+        }
+    }
+    rows
+}
+
 fn summary_text(s: &Summary, style: Style) -> String {
     let mut out = heading(style, "SUMMARY");
     let sub = if s.requests == 0 {
@@ -2625,24 +2668,55 @@ fn summary_text(s: &Summary, style: Style) -> String {
         }
     }
     if !s.days.is_empty() {
-        let max = s.days.iter().map(|d| d.input).max().unwrap_or(0);
-        out += &heading(style, "DAYS (UTC)");
+        // More rows than a month has days: one row per month instead.
+        let by_month = s.days.len() > MAX_DAY_ROWS;
+        let rows = if by_month {
+            month_rows(&s.days)
+        } else {
+            s.days
+                .iter()
+                .map(|d| PeriodRow {
+                    label: d.date.clone(),
+                    requests: d.requests,
+                    input: d.input,
+                    cache_read_pct: d.cache_read_pct,
+                    compactions: d.compactions,
+                })
+                .collect()
+        };
+        let max = rows.iter().map(|d| d.input).max().unwrap_or(0);
+        out += &heading(
+            style,
+            if by_month {
+                "MONTHS (UTC)"
+            } else {
+                "DAYS (UTC)"
+            },
+        );
         out += &style.dim(&format!(
-            "  Day          Requests     Input  {:<w$}  Cache  Compactions",
+            "  {:<10}   Requests     Input  {:<w$}  Cache  Compactions",
+            if by_month { "Month" } else { "Day" },
             "Input",
             w = style.bar_width()
         ));
         out += "\n";
-        for d in &s.days {
+        for d in &rows {
             out += &format!(
-                "  {}  {:>8}  {:>8}  {}  {:>5}  {:>11}\n",
-                d.date,
+                "  {:<10}  {:>8}  {:>8}  {}  {:>5}  {:>11}\n",
+                d.label,
                 count(d.requests),
                 tokens(d.input),
                 bar(style, Tone::Info, d.input, max, style.bar_width()),
                 pct(d.cache_read_pct),
                 d.compactions
             );
+        }
+        if by_month {
+            let active = s.days.iter().filter(|d| d.requests > 0).count() as u64;
+            out += &style.dim(&format!(
+                "  {} days with requests; --since 31d (or a narrower period) lists them by day\n",
+                count(active)
+            ));
         }
     }
     if !s.models.is_empty() {
@@ -3377,13 +3451,13 @@ fn read_text(report: &Report, style: Style) -> String {
             count(stats.replays_dropped)
         ));
     }
-    if !stats.cache_miss_reasons.is_empty() {
-        info.push(format!(
-            "cache misses with a reason in the log (its own label): {}",
-            list(&stats.cache_miss_reasons)
-        ));
-    }
-    if !stats.request_speeds.is_empty() || !stats.request_inference_geos.is_empty() {
+    // Only labels other than the default ones say something about pricing.
+    let unusual_label = stats.request_speeds.keys().any(|s| s != "standard")
+        || stats
+            .request_inference_geos
+            .keys()
+            .any(|g| g != "global" && g != "not_available");
+    if unusual_label {
         let mut parts = Vec::new();
         if !stats.request_speeds.is_empty() {
             parts.push(format!("speed {}", list(&stats.request_speeds)));
@@ -3406,12 +3480,6 @@ fn read_text(report: &Report, style: Style) -> String {
         ));
     }
     if let Some(cost) = &stats.tool_estimated_cost {
-        let by_model = cost
-            .by_model
-            .iter()
-            .map(|(model, usd)| format!("{model} {}", usd_text(*usd)))
-            .collect::<Vec<_>>()
-            .join(", ");
         let unknown = if stats.cost_state_sessions_unknown_model_cost > 0 {
             format!(
                 "; sessions with a model the tool has no price for: {}",
@@ -3421,7 +3489,7 @@ fn read_text(report: &Report, style: Style) -> String {
             String::new()
         };
         info.push(format!(
-            "cost-state: {} entries in {} sessions; {} {} (last state per session, the tool's own list-price estimate, not a bill and not an agentmeter figure; shown apart from every cost agentmeter calculates): {by_model}{unknown}",
+            "cost-state: {} entries in {} sessions; {} {} (last state per session, the tool's own list-price estimate, not a bill and not an agentmeter figure; shown apart from every cost agentmeter calculates){unknown}",
             count(stats.cost_state_entries),
             count(stats.cost_state_sessions),
             cost.label,
@@ -3429,10 +3497,7 @@ fn read_text(report: &Report, style: Style) -> String {
         ));
     }
     if !stats.unknown_types.is_empty() {
-        notes.push(format!(
-            "unknown entry types: {}",
-            list(&stats.unknown_types)
-        ));
+        notes.push(unknown_types_text(&stats.unknown_types));
     }
     if !stats.unknown_usage_fields.is_empty() {
         notes.push(format!(
@@ -3547,6 +3612,34 @@ fn retention_text(
         out += &line(note, "retention", h.text.clone());
     }
     out
+}
+
+/// The count of unknown entry types and their lines, with the three most frequent.
+fn unknown_types_text(types: &std::collections::BTreeMap<String, u64>) -> String {
+    const SHOWN: usize = 3;
+    let plural =
+        |n: u64, one: &str, many: &str| format!("{} {}", count(n), if n == 1 { one } else { many });
+    let mut ranked: Vec<(&String, &u64)> = types.iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let top = ranked
+        .iter()
+        .take(SHOWN)
+        .map(|(name, n)| format!("{name} ({})", count(**n)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shown = if ranked.len() > SHOWN {
+        format!(
+            "most frequent {top} +{} more (--json lists all)",
+            ranked.len() - SHOWN
+        )
+    } else {
+        top
+    };
+    format!(
+        "unknown entry types: {} in {}; {shown}",
+        plural(types.len() as u64, "type", "types"),
+        plural(types.values().sum(), "line", "lines")
+    )
 }
 
 fn list(map: &std::collections::BTreeMap<String, u64>) -> String {
@@ -3915,6 +4008,48 @@ mod tests {
 
     const FILE: &str =
         "-Users-me-GitHub-ai-agent-config/76c6c7ec-4dbe-4027-b596-a6e9912d95e2.jsonl";
+
+    #[test]
+    fn unknown_types_show_counts_and_the_three_most_frequent() {
+        let types: std::collections::BTreeMap<String, u64> =
+            [("a", 5), ("b", 1_200), ("c", 7), ("d", 300), ("e", 7)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect();
+        assert_eq!(
+            unknown_types_text(&types),
+            "unknown entry types: 5 types in 1,519 lines; most frequent b (1,200), d (300), c (7) +2 more (--json lists all)"
+        );
+        let one = [("x".to_owned(), 1)].into_iter().collect();
+        assert_eq!(
+            unknown_types_text(&one),
+            "unknown entry types: 1 type in 1 line; x (1)"
+        );
+    }
+
+    #[test]
+    fn day_rows_sum_to_months_with_the_cache_share_weighted_by_input() {
+        let day = |date: &str, requests, input, pct, compactions| agentmeter_core::report::DayRow {
+            date: date.to_owned(),
+            requests,
+            input,
+            cache_read_pct: pct,
+            compactions,
+        };
+        let rows = month_rows(&[
+            day("2026-01-30", 2, 100, 50.0, 1),
+            day("2026-01-31", 3, 300, 90.0, 0),
+            day("2026-03-01", 1, 10, 0.0, 2),
+        ]);
+        let got: Vec<(&str, u64, u64, u64)> = rows
+            .iter()
+            .map(|r| (r.label.as_str(), r.requests, r.input, r.compactions))
+            .collect();
+        assert_eq!(got, [("2026-01", 5, 400, 1), ("2026-03", 1, 10, 2)]);
+        // (50 + 270) of 400 tokens read from the cache.
+        assert!((rows[0].cache_read_pct - 80.0).abs() < 1e-9);
+        assert_eq!(rows[1].cache_read_pct, 0.0);
+    }
 
     #[test]
     fn evidence_breaks_after_a_slash_and_before_the_event() {

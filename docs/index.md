@@ -15,8 +15,9 @@ changelog lists every change.
 ## What it reports
 
 - A summary of requests, input, cache share, output (with the thinking share where the log
-  records it) and compactions over a period; for Codex also the rate-limit readings the log
-  carries, as the provider's share of each window used.
+  records it) and compactions over a period, per UTC day (per month when the period has more than
+  31 days); for Codex also the rate-limit readings the log carries, as the provider's share of
+  each window used.
 - Sessions and projects that account for most of the input.
 - [Findings](reference/findings/): observations and hints from rules over the same data, such as
   large contexts, cache rebuilds and the size of the first request. Each states how sure it is.

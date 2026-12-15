@@ -7,6 +7,11 @@ behaviour.
 
 ## [Unreleased]
 
+### Changed
+
+- **CLI:** the data-quality block is shorter: unknown entry types as counts with the three most frequent, the log's speed and region labels only when one is not the default, the cost-state line without its per-model list, and no cache-miss reasons; the JSON keeps all of it.
+- **CLI:** the summary shows months instead of days when the period has more than 31 days with data; `--since 31d` lists them by day.
+
 ### Fixed
 
 - **CLI:** `--scenario` compares books that list prices in the same currency, one of them without an exchange rate, in that currency instead of marking every row not comparable. Details: [Scenarios](https://casoon.github.io/agentmeter/docs/reference/scenarios/#books-in-one-currency-without-a-rate).

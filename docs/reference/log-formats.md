@@ -29,15 +29,17 @@ Location: `~/.claude/projects/<project>/<session>.jsonl`, sub-agents in `subagen
   present on nearly all lines of recent versions, absent on older ones (then no share is shown).
 - `diagnostics.cache_miss_reason` on some responses (about 1 %): `type` (`messages_changed`,
   `model_changed`, `system_changed`, `tools_changed`, `previous_message_not_found`,
-  `unavailable`) and sometimes `cache_missed_input_tokens`. Shown with the log's own labels;
-  `cache-rebuild` lists them next to a rebuild's cause without changing it.
+  `unavailable`) and sometimes `cache_missed_input_tokens`. Kept with the log's own labels in the
+  JSON (`data_quality.cache_miss_reasons`); `cache-rebuild` lists them next to a rebuild's cause
+  without changing it.
 - `usage.speed` (`standard`), `usage.inference_geo` (`global`, `not_available`) and
   `usage.server_tool_use.web_search_requests` are read and counted per request, as the log writes
   them; `--budget` applies a price modifier for `speed` or `inference_geo` only where the price
   snapshot names one for that label (`web_search_requests` is not priced). Checked on one author's logs on 2026-12-14 (781,894 usage
   lines): `speed` and `inference_geo` on about 90 %, only `standard` and `global` or
   `not_available`; `web_search_requests` always 0. Fast mode and regional inference therefore have
-  not been seen in a real log, and what their values look like there is not verified.
+  not been seen in a real log, and what their values look like there is not verified. The text
+  lists the labels only when one other than these occurs; the JSON always holds them.
 - `cost-state` entries (`type: "cost-state"`, no timestamp): `sessionId`, `totalCostUSD`,
   `hasUnknownModelCost` and `modelUsage.<model>` with token counts and `costUSD`. Only the cost
   per model and the flag are read. The values are cumulative for the session: on the same logs

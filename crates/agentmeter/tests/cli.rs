@@ -2048,6 +2048,66 @@ fn gaps_are_counted_with_longest_run_and_never_called_a_loss() {
 }
 
 #[test]
+fn more_than_31_day_rows_are_shown_as_months() {
+    // 40 days with requests: months; the last 31 of them: days.
+    let days: Vec<i64> = (1..=40).collect();
+    let dir = gap_config("months", &days, None);
+    let text = String::from_utf8(run_dir(&dir, &[]).stdout).unwrap();
+    assert!(
+        text.contains("MONTHS (UTC)") && !text.contains("DAYS (UTC)"),
+        "{text}"
+    );
+    assert!(text.contains("40 days with requests; --since 31d"));
+    let months = text
+        .lines()
+        .filter(|l| l.len() > 9 && l[2..9].chars().all(|c| c.is_ascii_digit() || c == '-'))
+        .filter(|l| l.as_bytes()[9] == b' ')
+        .count();
+    assert!((2..=3).contains(&months), "{text}");
+    // The JSON keeps one row per day.
+    let v = json_of(&dir, &["--json"]);
+    assert_eq!(
+        v["sources"][0]["summary"]["days"].as_array().unwrap().len(),
+        40
+    );
+    let text = String::from_utf8(run_dir(&dir, &["--since", "31d"]).stdout).unwrap();
+    assert!(
+        text.contains("DAYS (UTC)") && !text.contains("MONTHS (UTC)"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_read_block_lists_only_what_says_something() {
+    // A single unknown type is listed with its count; the default speed label alone is not.
+    let text = String::from_utf8(run("epoch-current", &[]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("unknown entry types: 1 type in 1 line; future-event (1)"),
+        "{flat}"
+    );
+    assert!(!flat.contains("the log's own labels"), "{flat}");
+    // Fast mode and a region other than global are shown; the cost-state line keeps its
+    // total and disclaimer but not the per-model list, which the JSON keeps.
+    let text = String::from_utf8(run("cost-state", &[]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("speed fast (1)"), "{flat}");
+    assert!(flat.contains("estimated by the tool $0.63"));
+    assert!(flat.contains("not a bill and not an agentmeter figure"));
+    assert!(flat.contains("sessions with a model the tool has no price for: 1"));
+    assert!(!flat.contains("m-a $"), "{flat}");
+    let v = json("cost-state", &["--json"]);
+    assert!(v["data_quality"]["tool_estimated_cost"]["by_model"]["m-a"].is_number());
+    // Cache-miss reasons stay in the JSON, not in the READ block.
+    let v = json("epoch-agent-meta", &["--json"]);
+    let reasons = &v["data_quality"]["cache_miss_reasons"];
+    assert!(!reasons.as_object().unwrap().is_empty(), "{reasons}");
+    let text = String::from_utf8(run("epoch-agent-meta", &[]).stdout).unwrap();
+    assert!(!text.contains("cache misses with a reason"));
+}
+
+#[test]
 fn a_period_without_gaps_or_with_one_day_shows_no_hint() {
     for (name, days) in [("none", &[3i64, 2, 1][..]), ("one", &[2][..])] {
         let dir = gap_config(name, days, None);
