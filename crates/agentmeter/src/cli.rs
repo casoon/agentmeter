@@ -1,6 +1,6 @@
 //! Command line parsing, by hand: the line is a handful of flags, no subcommands.
 
-use agentmeter_core::time::{DAY_MS, parse_date_ms};
+use agentmeter_core::time::{DAY_MS, parse_date_ms, parse_iso_ms};
 
 /// Where the reported period starts.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -197,6 +197,8 @@ pub struct Options {
     pub token_factor: Option<f64>,
     /// Files of paid amounts (invoice or usage exports) to set beside the reconstruction.
     pub actuals: Vec<String>,
+    /// The cost reports in text with their assumptions, caveats and evidence blocks.
+    pub explain: bool,
     /// The month `--budget`, `--economics` and `--scenario` cover (`YYYY-MM`); the current one
     /// when `None`.
     pub month: Option<(i64, i64)>,
@@ -217,6 +219,32 @@ pub struct Options {
     pub no_cache: bool,
     /// Findings the AI report keeps.
     pub ai_report_max: Option<usize>,
+    /// Marking a task in the task file.
+    pub task: Option<TaskAction>,
+    /// Cost per marked task and the comparison of variants.
+    pub tasks: bool,
+    /// The variant of a task (`--task-start`, `--task-add`).
+    pub variant: Option<String>,
+    /// How a task ended, one of `done`, `failed`, `abandoned` (`--task-end`, `--task-add`).
+    pub outcome: Option<String>,
+    /// The user's rating of a task, 1 to 5.
+    pub rating: Option<u8>,
+    /// Start and end of a task given afterwards (`--task-add`), ms since the epoch.
+    pub task_from: Option<i64>,
+    pub task_to: Option<i64>,
+}
+
+/// What to do with the task file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TaskAction {
+    /// Open a task with this label now.
+    Start(String),
+    /// Close the open task of the project now.
+    End,
+    /// Add a closed task with this label for `--from` to `--to`.
+    Add(String),
+    List,
+    Delete(String),
 }
 
 /// What `--prices-import` and the options that belong to it say.
@@ -281,6 +309,13 @@ fn parse_levels(value: &str) -> Option<Vec<u32>> {
 fn parse_names(value: &str) -> Option<Vec<String>> {
     let names: Vec<String> = value.split(',').map(|n| n.trim().to_owned()).collect();
     (!names.is_empty() && names.iter().all(|n| !n.is_empty())).then_some(names)
+}
+
+/// A time for `--from` and `--to`: `YYYY-MM-DDTHH:MM:SS[Z|±HH:MM]`, or a date, which is 00:00 UTC
+/// of that day for `--from` and the end of it for `--to`.
+fn parse_time(value: &str, end: bool) -> Option<i64> {
+    parse_iso_ms(value)
+        .or_else(|| parse_date_ms(value).map(|ms| if end { ms + DAY_MS } else { ms }))
 }
 
 fn parse_since(value: &str) -> Option<Since> {
@@ -406,6 +441,7 @@ where
                     );
                 }
             },
+            "--explain" => options.explain = true,
             "--save-daily" => options.save_daily = true,
             "--month" => match args.next() {
                 Some(value) => match agentmeter_core::budget::parse_month(&value) {
@@ -517,6 +553,65 @@ where
                         "--capture, --captures, --compare-captures and --delete-capture do not combine"
                             .to_owned(),
                     );
+                }
+            }
+            "--task-start" | "--task-end" | "--task-add" | "--task-list" | "--task-delete" => {
+                let action = match arg.as_str() {
+                    "--task-start" => args.next().map(TaskAction::Start),
+                    "--task-add" => args.next().map(TaskAction::Add),
+                    "--task-delete" => args.next().map(TaskAction::Delete),
+                    "--task-end" => Some(TaskAction::End),
+                    _ => Some(TaskAction::List),
+                };
+                let Some(action) = action else {
+                    return Invocation::Error(format!("{arg} needs a value"));
+                };
+                if let TaskAction::Start(label) | TaskAction::Add(label) = &action
+                    && !agentmeter_core::tasks::valid_label(label)
+                {
+                    return Invocation::Error(format!(
+                        "a task label is text of up to {} characters, not blank",
+                        agentmeter_core::tasks::MAX_LABEL
+                    ));
+                }
+                if options.task.replace(action).is_some() {
+                    return Invocation::Error(
+                        "--task-start, --task-end, --task-add, --task-list and --task-delete do not combine"
+                            .to_owned(),
+                    );
+                }
+            }
+            "--tasks" => options.tasks = true,
+            "--variant" => match args.next() {
+                Some(v) if agentmeter_core::tasks::valid_variant(&v) => options.variant = Some(v),
+                _ => {
+                    return Invocation::Error(
+                        "--variant needs a name of letters, digits, - _ . up to 32".to_owned(),
+                    );
+                }
+            },
+            "--outcome" => match args.next().as_deref() {
+                Some(o @ ("done" | "failed" | "abandoned")) => options.outcome = Some(o.to_owned()),
+                _ => {
+                    return Invocation::Error(
+                        "--outcome needs done, failed or abandoned".to_owned(),
+                    );
+                }
+            },
+            "--rating" => match args.next().and_then(|v| v.parse::<u8>().ok()) {
+                Some(r) if (1..=5).contains(&r) => options.rating = Some(r),
+                _ => return Invocation::Error("--rating needs a number from 1 to 5".to_owned()),
+            },
+            "--from" | "--to" => {
+                let end = arg == "--to";
+                match args.next().map(|v| parse_time(&v, end)) {
+                    Some(Some(ms)) if end => options.task_to = Some(ms),
+                    Some(Some(ms)) => options.task_from = Some(ms),
+                    _ => {
+                        return Invocation::Error(format!(
+                            "{arg} needs a time like 2026-12-14T09:30:00Z or a date like 2026-12-14"
+                        ));
+                    }
                 }
             }
             "--probe" => {
@@ -649,11 +744,18 @@ where
         );
     }
     let actuals = !options.actuals.is_empty();
-    if (options.month.is_some() || options.config.is_some())
+    if options.month.is_some()
         && !(options.budget || options.economics || options.scenario || actuals)
     {
         return Invocation::Error(
-            "--month and --config need --budget, --economics, --scenario or --actuals".to_owned(),
+            "--month needs --budget, --economics, --scenario or --actuals".to_owned(),
+        );
+    }
+    if options.config.is_some()
+        && !(options.budget || options.economics || options.scenario || actuals || options.tasks)
+    {
+        return Invocation::Error(
+            "--config needs --budget, --economics, --scenario, --actuals or --tasks".to_owned(),
         );
     }
     if (options.budget || options.economics || options.scenario || actuals)
@@ -663,6 +765,13 @@ where
             "--budget, --economics, --scenario and --actuals cover whole months of every project; \
              they do not combine with --since or --project (use --month)"
                 .to_owned(),
+        );
+    }
+    if options.explain
+        && !(options.budget || options.economics || options.scenario || actuals || options.tasks)
+    {
+        return Invocation::Error(
+            "--explain needs --budget, --economics, --scenario, --actuals or --tasks".to_owned(),
         );
     }
     if !options.cache_hit.is_empty() && !(options.economics || options.scenario) {
@@ -716,6 +825,9 @@ where
             "--capture needs --since to say which period it records".to_owned(),
         );
     }
+    if let Some(e) = task_errors(&options) {
+        return Invocation::Error(e);
+    }
     if !(options.sessions
         || options.projects
         || options.findings
@@ -734,11 +846,86 @@ where
         || options.save_daily
         || importing
         || options.prices_diff.is_some()
-        || options.capture.is_some())
+        || options.capture.is_some()
+        || options.task.is_some()
+        || options.tasks)
     {
         options.summary = true;
     }
     Invocation::Run(options)
+}
+
+/// What is wrong with the task options of a line, if anything.
+fn task_errors(o: &Options) -> Option<String> {
+    let action = o.task.as_ref();
+    let start_or_add = matches!(action, Some(TaskAction::Start(_) | TaskAction::Add(_)));
+    let end_or_add = matches!(action, Some(TaskAction::End | TaskAction::Add(_)));
+    let add = matches!(action, Some(TaskAction::Add(_)));
+    if o.variant.is_some() && !start_or_add {
+        return Some("--variant needs --task-start or --task-add".to_owned());
+    }
+    if (o.outcome.is_some() || o.rating.is_some()) && !end_or_add {
+        return Some("--outcome and --rating need --task-end or --task-add".to_owned());
+    }
+    if (o.task_from.is_some() || o.task_to.is_some()) && !add {
+        return Some("--from and --to need --task-add".to_owned());
+    }
+    if add {
+        match (o.task_from, o.task_to) {
+            (Some(from), Some(to)) if from < to => {}
+            (Some(_), Some(_)) => return Some("--to must be after --from".to_owned()),
+            _ => return Some("--task-add needs --from and --to".to_owned()),
+        }
+    }
+    if action.is_some() {
+        let others = o.tasks
+            || o.summary
+            || o.sessions
+            || o.projects
+            || o.findings
+            || o.report.is_some()
+            || o.since.is_some()
+            || o.prices.is_some()
+            || o.budget
+            || o.economics
+            || o.scenario
+            || !o.actuals.is_empty()
+            || o.save_daily
+            || o.capture.is_some()
+            || o.check.is_some()
+            || o.instructions.is_some()
+            || o.tool_calls
+            || o.transitions
+            || o.compare.is_some()
+            || o.subagents
+            || o.skills
+            || o.compaction_causes
+            || o.retention
+            || o.changed_on.is_some()
+            || o.ai_report
+            || o.probe
+            || o.renderreport
+            || o.import.file.is_some()
+            || o.prices_diff.is_some();
+        if others {
+            return Some(
+                "--task-start, --task-end, --task-add, --task-list and --task-delete stand alone: \
+                 they write or read the task file, not a report"
+                    .to_owned(),
+            );
+        }
+        if o.project.is_some() && matches!(action, Some(TaskAction::List | TaskAction::Delete(_))) {
+            return Some("--project goes with --task-start, --task-end or --task-add".to_owned());
+        }
+    }
+    if o.tasks && o.project.is_some() {
+        return Some(
+            "--tasks takes the project of each task from the task file and names sessions of \
+             other projects; it does not combine with --project"
+                .to_owned(),
+        );
+    }
+    None
 }
 
 pub fn help(version: &str) -> String {
@@ -845,6 +1032,28 @@ Options:
                          across other sources, projects or rule versions.
       --delete-capture <name>
                          Delete a capture.
+      --task-start <label> [--variant <name>] [--project <name>]
+                         Experimental: open a task now, in the project of this directory
+                         (as the Claude Code logs name it; --project names another). One
+                         open task per project. Written to <data dir>/tasks.json: id, label,
+                         variant, project, start, end, outcome and rating, nothing else.
+      --task-end [--outcome done|failed|abandoned] [--rating 1-5] [--project <name>]
+                         Close the open task of the project now (outcome: unknown if not given).
+      --task-add <label> --from <time> --to <time> [--project <name>] [--variant <name>]
+                         [--outcome ..] [--rating ..]
+                         Add a closed task afterwards. Times like 2026-12-14T09:30:00Z, or a
+                         date: --from at 00:00 UTC, --to at the end of that day.
+      --task-list        List the tasks of the task file.
+      --task-delete <id> Remove a task.
+      --tasks            Experimental: per closed task the requests of its project inside its
+                         window (main and sub-agent), tokens by class, models, the sessions it
+                         partly holds and the sessions of other projects in the same window
+                         (named, not counted); a cost with --prices or the price table of
+                         agentmeter.toml, else tokens only, never 0. Open tasks are listed, not
+                         costed. Closed tasks with a variant are grouped: n, medians and ranges,
+                         outcomes, rating; under 5 tasks per group no statement, with more only
+                         differences of medians with a hypothesis and the confounders seen.
+                         Outcome and rating are self-reported. --since selects tasks by start.
       --budget           The month's usage priced with the price table of your agentmeter.toml:
                          an estimate of the API-equivalent value (a reconstructed API price if
                          you set an API budget, else a list-price equivalent), the daily rate and
@@ -894,9 +1103,14 @@ Options:
                          causes as hypotheses; tax, fees and discount are their own items,
                          \"not determinable\" when the file does not state them. Files are
                          only read. No network. --month limits it to one month.
+      --explain          The cost reports in text with every assumption, caveat and evidence
+                         block (observed, interpreted, hypothesis, test, refuted if). Without
+                         it they show their figures with the kind of each amount, the price
+                         snapshot, the quota note and what cannot be determined; --json always
+                         holds everything.
       --month <YYYY-MM>  The month --budget, --economics and --scenario cover (--actuals: limits
                          the months of the files).
-      --config <file>    The agentmeter.toml for --budget, --economics and --scenario; else ./agentmeter.toml, else
+      --config <file>    The agentmeter.toml for --budget, --economics, --scenario and --tasks; else ./agentmeter.toml, else
                          $XDG_CONFIG_HOME/agentmeter/agentmeter.toml, else
                          ~/.config/agentmeter/agentmeter.toml.
       --save-daily       Write the token counts per UTC day and model of every source to

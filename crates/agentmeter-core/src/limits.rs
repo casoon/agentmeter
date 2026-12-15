@@ -33,8 +33,18 @@ pub struct RateWindow {
     pub reached: BTreeMap<String, u64>,
 }
 
-/// One row per (limit, window length) with readings at or after `since_ms`, the shorter window
-/// first.
+/// The log reports a window's length with a wobble of one minute (299 for 5 h, 10079 for 7 days):
+/// a length one minute below a whole hour counts as that hour.
+fn normalised_minutes(minutes: u64) -> u64 {
+    if minutes % 60 == 59 {
+        minutes + 1
+    } else {
+        minutes
+    }
+}
+
+/// One row per (limit, normalised window length) with readings at or after `since_ms`, the
+/// shorter window first.
 pub fn windows(samples: &[RateLimitSample], since_ms: Option<i64>) -> Vec<RateWindow> {
     let mut groups: BTreeMap<(&str, u64), Vec<&RateLimitSample>> = BTreeMap::new();
     for s in samples
@@ -42,7 +52,7 @@ pub fn windows(samples: &[RateLimitSample], since_ms: Option<i64>) -> Vec<RateWi
         .filter(|s| since_ms.is_none_or(|since| s.time_ms >= since))
     {
         groups
-            .entry((s.limit.as_str(), s.window_minutes))
+            .entry((s.limit.as_str(), normalised_minutes(s.window_minutes)))
             .or_default()
             .push(s);
     }
@@ -136,6 +146,36 @@ mod tests {
         assert_eq!(short.latest_percent, 10.0);
         assert_eq!(rows[1].windows_seen, Some(1));
         assert_eq!(rows[1].windows_at_90, Some(0));
+    }
+
+    #[test]
+    fn a_length_one_minute_short_of_an_hour_merges_with_it() {
+        let samples = vec![
+            sample(1_000, 299, 95.0, Some(10_000)),
+            sample(2_000, 299, 30.0, Some(20_000)),
+            sample(3_000, 300, 50.0, Some(40_000)),
+            sample(4_000, 10079, 69.0, Some(900_000)),
+            sample(5_000, 10080, 20.0, Some(2_000_000)),
+            sample(6_000, 298, 10.0, Some(60_000)),
+        ];
+        let rows = windows(&samples, None);
+        let lengths: Vec<u64> = rows.iter().map(|r| r.window_minutes).collect();
+        assert_eq!(lengths, [298, 300, 10080]);
+        let five = &rows[1];
+        assert_eq!(five.readings, 3);
+        assert_eq!(five.windows_seen, Some(3));
+        assert_eq!(five.windows_at_90, Some(1));
+        assert_eq!(
+            (five.peak_percent, five.peak_at.clone()),
+            (95.0, format_iso(1_000))
+        );
+        assert_eq!(
+            (five.latest_percent, five.latest_at.clone()),
+            (50.0, format_iso(3_000))
+        );
+        let week = &rows[2];
+        assert_eq!((week.readings, week.windows_seen), (2, Some(2)));
+        assert_eq!((week.peak_percent, week.latest_percent), (69.0, 20.0));
     }
 
     #[test]

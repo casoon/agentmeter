@@ -79,7 +79,8 @@ An `assumptions` block is part of every output (and the program refuses to print
 - that the token volume is the logged one (or the logged one times your factor), with the note that
   another tokenizer counts other tokens;
 - the cache treatment, the handling of speed and region, and how each amount reaches EUR (the rate
-  stored in its own book; books may carry rates of different days).
+  stored in its own book; books may carry rates of different days), or that the amounts stay in
+  the price currency all books share (see below).
 
 Each price used is listed per row (`prices_used`) with its `origin`, `quality`, `retrieved_at` and
 validity window.
@@ -92,6 +93,13 @@ difference to the baseline (`delta_vs_baseline_eur`) is given **only if both sid
 priced**. Otherwise the row is `comparable: false` and `not_comparable_reason` names the models and
 what is missing, on the baseline side or on the scenario side. A book without an exchange rate
 gives no EUR amount.
+
+## Books in one currency without a rate
+
+When every book lists its prices in the same currency (for example USD) and one of them has no
+exchange rate to EUR, the scenario compares in that currency: every amount, the baseline and the
+differences are shown in it, unconverted, and the `currency` line says so. One book's rate is never
+used for another. Books in different currencies, one of them without a rate, stay not comparable.
 
 ## What a scenario cannot say
 

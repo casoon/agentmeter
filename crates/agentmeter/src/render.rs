@@ -22,6 +22,8 @@ pub struct Style {
     pub color: bool,
     /// Columns the text fills, from [`MIN_WIDTH`] to [`WIDTH`].
     pub width: usize,
+    /// Cost reports with their assumptions, caveats and evidence blocks (`--explain`).
+    pub explain: bool,
 }
 
 impl Style {
@@ -30,7 +32,12 @@ impl Style {
         Style {
             color,
             width: columns.map_or(WIDTH, |c| c.clamp(MIN_WIDTH, WIDTH)),
+            explain: false,
         }
+    }
+    /// The same style, with the cost reports explained or not.
+    pub fn explained(self, explain: bool) -> Style {
+        Style { explain, ..self }
     }
     /// Cells of a bar: [`BAR`] at full width, fewer in a narrower terminal.
     fn bar_width(self) -> usize {
@@ -113,6 +120,7 @@ pub struct Report<'a> {
     pub economics: Option<&'a agentmeter_core::economics::EconomicsReport>,
     pub scenario: Option<&'a agentmeter_core::scenario::ScenarioReport>,
     pub ai_report: Option<&'a agentmeter_core::ai_report::AiReport>,
+    pub tasks: Option<&'a agentmeter_core::tasks::TasksReport>,
 }
 
 /// Widest the text gets, also in a wider terminal or a pipe; bars are at most [`BAR`] cells.
@@ -244,6 +252,9 @@ pub fn text(report: &Report, style: Style) -> String {
     if let Some(s) = report.scenario {
         out += &scenario_text(s, style);
     }
+    if let Some(t) = report.tasks {
+        out += &tasks_text(t, style);
+    }
     if let Some(c) = report.compare {
         out += &compare_text(c, style);
     }
@@ -319,6 +330,17 @@ fn before_after_text(b: &agentmeter_core::before_after::BeforeAfter, style: Styl
     out
 }
 
+/// Outliers of the reconciliation listed in text without `--explain`; the JSON holds them all.
+const OUTLIERS_SHORT: usize = 5;
+
+/// The last line of a cost report shown without `--explain`.
+fn explain_hint(style: Style) -> String {
+    format!(
+        "\n{}\n",
+        style.dim("  assumptions, hypotheses and how to test them: --explain")
+    )
+}
+
 /// US dollars as text, for the cost the tool itself wrote into the log.
 fn usd_text(value: f64) -> String {
     let cents = (value * 100.0).round() as u64;
@@ -337,10 +359,26 @@ fn eur(value: f64) -> String {
 /// An amount as text: `at least` for a lower bound, `unknown` without a figure, and always what
 /// kind it is.
 fn amount_text(a: &agentmeter_core::economics::Amount) -> String {
+    amount_in(a, "EUR")
+}
+
+/// A value in `currency`: euros and dollars with their sign, others with the code after it.
+fn money_in(value: f64, currency: &str) -> String {
+    let text = eur(value);
+    match currency {
+        "EUR" => text,
+        "USD" => text.replacen('€', "$", 1),
+        other => format!("{} {other}", text.trim_start_matches('€')),
+    }
+}
+
+/// [`amount_text`] for an amount in `currency` (a scenario whose books share a currency without
+/// a rate to EUR).
+fn amount_in(a: &agentmeter_core::economics::Amount, currency: &str) -> String {
     let kind = a.kind.replace('_', " ");
     match (a.eur, a.completeness) {
-        (Some(v), "lower_bound") => format!("at least {} [{kind}]", eur(v)),
-        (Some(v), _) => format!("{} [{kind}]", eur(v)),
+        (Some(v), "lower_bound") => format!("at least {} [{kind}]", money_in(v, currency)),
+        (Some(v), _) => format!("{} [{kind}]", money_in(v, currency)),
         (None, _) => format!("unknown [{kind}]"),
     }
 }
@@ -518,6 +556,10 @@ pub fn actuals_text(r: &agentmeter_core::actuals::ActualsReport, style: Style) -
             );
         }
         for c in &x.possible_causes {
+            if !style.explain {
+                out += &row("possible cause", &format!("{} (hypothesis)", c.cause));
+                continue;
+            }
             out += &row(
                 "possible cause",
                 &format!("{} (hypothesis): {}", c.cause, c.hypothesis.statement),
@@ -567,6 +609,9 @@ pub fn actuals_text(r: &agentmeter_core::actuals::ActualsReport, style: Style) -
             out += &row("meaning", p.meaning);
         }
     }
+    if !style.explain && r.rows.iter().any(|x| !x.possible_causes.is_empty()) {
+        out += &explain_hint(style);
+    }
     out
 }
 
@@ -585,6 +630,7 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
     out += &row("month", &format!("{} (UTC) · {state}", r.month));
     out += &row("note", r.notice);
     let a = &r.assumptions;
+    let unit = a.amount_currency.as_str();
     out += &format!("\n{}\n", style.bold("  Assumptions"));
     for p in &a.prices {
         out += &row(
@@ -615,9 +661,11 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
         );
     }
     out += &row("tokens", &a.tokens);
-    out += &row("token factor", &a.token_factor_note);
-    out += &row("cache", &a.cache);
-    out += &row("speed, region", &a.speed_and_region);
+    if style.explain {
+        out += &row("token factor", &a.token_factor_note);
+        out += &row("cache", &a.cache);
+        out += &row("speed, region", &a.speed_and_region);
+    }
     out += &row("currency", &a.currency);
 
     let section = |out: &mut String, title: &str, s: &Section| {
@@ -630,7 +678,7 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             "as run",
             &format!(
                 "{} · {} requests · {} tokens · at the prices of baseline",
-                amount_text(&base.amount),
+                amount_in(&base.amount, unit),
                 count(base.requests),
                 tokens(base.tokens.total())
             ),
@@ -643,7 +691,13 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             (Some(d), Some(b)) if b > 0.0 => format!(" ({:+.1}%)", d / b * 100.0 + 0.0),
             _ => String::new(),
         };
-        let signed = |d: f64| format!("{}{}", if d >= 0.0 { "+" } else { "-" }, eur(d.abs()));
+        let signed = |d: f64| {
+            format!(
+                "{}{}",
+                if d >= 0.0 { "+" } else { "-" },
+                money_in(d.abs(), unit)
+            )
+        };
         for r in &s.rows {
             let Row {
                 label,
@@ -667,26 +721,29 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             };
             *out += &row(
                 "scenario",
-                &format!("{label} · {}{compared}", amount_text(amount)),
+                &format!("{label} · {}{compared}", amount_in(amount, unit)),
             );
             for h in &r.by_hit_rate {
                 let at = match (h.delta_vs_baseline_eur, h.amount.eur) {
                     (Some(d), _) => format!(
                         "{} · {} against the baseline{}",
-                        amount_text(&h.amount),
+                        amount_in(&h.amount, unit),
                         signed(d),
                         difference(Some(d))
                     ),
-                    _ => amount_text(&h.amount),
+                    _ => amount_in(&h.amount, unit),
                 };
                 *out += &row("", &format!("  at {}% cache reads: {at}", h.hit_rate_pct));
             }
             for n in &r.notes {
                 *out += &row("", &format!("  note: {n}"));
             }
-            if let Some(h) = &r.hypothesis {
+            if let Some(h) = r.hypothesis.as_ref().filter(|_| style.explain) {
                 *out += &row("hypothesis", &h.statement);
             }
+        }
+        if !style.explain {
+            return;
         }
         if let Some(h) = s.rows.iter().find_map(|r| r.hypothesis.as_ref()) {
             *out += &row("test (each)", &h.test);
@@ -712,6 +769,9 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             6 + n.topic.chars().count() + 2,
         );
     }
+    if !style.explain {
+        out += &explain_hint(style);
+    }
     out
 }
 
@@ -721,6 +781,9 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
     let row =
         |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
     let reading = |out: &mut String, r: &Reading| {
+        if !style.explain {
+            return;
+        }
         *out += &row("observed", &r.observation);
         *out += &row("interpreted", &r.interpretation);
         if let Some(h) = &r.hypothesis {
@@ -975,7 +1038,7 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
         out += &row("break-even", b.reason.as_deref().unwrap_or("not available"));
     }
     out += &row("range basis", &b.range_basis);
-    for a in &b.assumptions {
+    for a in b.assumptions.iter().filter(|_| style.explain) {
         out += &wrap(style, a, "    - ", "      ", 6);
     }
     out += &row("quota", b.quota);
@@ -1016,7 +1079,7 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
     } else {
         out += &row("what-if", c.reason.as_deref().unwrap_or("not available"));
     }
-    for a in &c.assumptions {
+    for a in c.assumptions.iter().filter(|_| style.explain) {
         out += &wrap(style, a, "    - ", "      ", 6);
     }
     reading(&mut out, &c.reading);
@@ -1139,7 +1202,12 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
                 ),
             );
         }
-        for o in &c.outliers {
+        let shown = if style.explain {
+            c.outliers.len()
+        } else {
+            OUTLIERS_SHORT
+        };
+        for o in c.outliers.iter().take(shown) {
             out += &row(
                 "outlier",
                 &format!(
@@ -1173,6 +1241,9 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
             "      ",
             6 + n.topic.chars().count() + 2,
         );
+    }
+    if !style.explain {
+        out += &explain_hint(style);
     }
     out
 }
@@ -2500,6 +2571,49 @@ fn window_label(w: &agentmeter_core::limits::RateWindow) -> String {
     format!("{} {length}", w.limit)
 }
 
+/// Above this many day rows the summary shows months.
+const MAX_DAY_ROWS: usize = 31;
+
+/// One row of the summary's day or month table.
+struct PeriodRow {
+    label: String,
+    requests: u64,
+    input: u64,
+    cache_read_pct: f64,
+    compactions: u64,
+}
+
+/// The day rows summed per calendar month (the dates are UTC already).
+fn month_rows(days: &[agentmeter_core::report::DayRow]) -> Vec<PeriodRow> {
+    let mut rows: Vec<PeriodRow> = Vec::new();
+    // Cache read tokens per month, from each day's share, to weight the month's share.
+    let mut cache_read: Vec<f64> = Vec::new();
+    for d in days {
+        let month = &d.date[..7];
+        if rows.last().is_none_or(|r| r.label != month) {
+            rows.push(PeriodRow {
+                label: month.to_owned(),
+                requests: 0,
+                input: 0,
+                cache_read_pct: 0.0,
+                compactions: 0,
+            });
+            cache_read.push(0.0);
+        }
+        let (row, read) = (rows.last_mut().unwrap(), cache_read.last_mut().unwrap());
+        row.requests += d.requests;
+        row.input += d.input;
+        row.compactions += d.compactions;
+        *read += d.cache_read_pct * d.input as f64 / 100.0;
+    }
+    for (row, read) in rows.iter_mut().zip(cache_read) {
+        if row.input > 0 {
+            row.cache_read_pct = read * 100.0 / row.input as f64;
+        }
+    }
+    rows
+}
+
 fn summary_text(s: &Summary, style: Style) -> String {
     let mut out = heading(style, "SUMMARY");
     let sub = if s.requests == 0 {
@@ -2602,24 +2716,55 @@ fn summary_text(s: &Summary, style: Style) -> String {
         }
     }
     if !s.days.is_empty() {
-        let max = s.days.iter().map(|d| d.input).max().unwrap_or(0);
-        out += &heading(style, "DAYS (UTC)");
+        // More rows than a month has days: one row per month instead.
+        let by_month = s.days.len() > MAX_DAY_ROWS;
+        let rows = if by_month {
+            month_rows(&s.days)
+        } else {
+            s.days
+                .iter()
+                .map(|d| PeriodRow {
+                    label: d.date.clone(),
+                    requests: d.requests,
+                    input: d.input,
+                    cache_read_pct: d.cache_read_pct,
+                    compactions: d.compactions,
+                })
+                .collect()
+        };
+        let max = rows.iter().map(|d| d.input).max().unwrap_or(0);
+        out += &heading(
+            style,
+            if by_month {
+                "MONTHS (UTC)"
+            } else {
+                "DAYS (UTC)"
+            },
+        );
         out += &style.dim(&format!(
-            "  Day          Requests     Input  {:<w$}  Cache  Compactions",
+            "  {:<10}   Requests     Input  {:<w$}  Cache  Compactions",
+            if by_month { "Month" } else { "Day" },
             "Input",
             w = style.bar_width()
         ));
         out += "\n";
-        for d in &s.days {
+        for d in &rows {
             out += &format!(
-                "  {}  {:>8}  {:>8}  {}  {:>5}  {:>11}\n",
-                d.date,
+                "  {:<10}  {:>8}  {:>8}  {}  {:>5}  {:>11}\n",
+                d.label,
                 count(d.requests),
                 tokens(d.input),
                 bar(style, Tone::Info, d.input, max, style.bar_width()),
                 pct(d.cache_read_pct),
                 d.compactions
             );
+        }
+        if by_month {
+            let active = s.days.iter().filter(|d| d.requests > 0).count() as u64;
+            out += &style.dim(&format!(
+                "  {} days with requests; --since 31d (or a narrower period) lists them by day\n",
+                count(active)
+            ));
         }
     }
     if !s.models.is_empty() {
@@ -3354,13 +3499,13 @@ fn read_text(report: &Report, style: Style) -> String {
             count(stats.replays_dropped)
         ));
     }
-    if !stats.cache_miss_reasons.is_empty() {
-        info.push(format!(
-            "cache misses with a reason in the log (its own label): {}",
-            list(&stats.cache_miss_reasons)
-        ));
-    }
-    if !stats.request_speeds.is_empty() || !stats.request_inference_geos.is_empty() {
+    // Only labels other than the default ones say something about pricing.
+    let unusual_label = stats.request_speeds.keys().any(|s| s != "standard")
+        || stats
+            .request_inference_geos
+            .keys()
+            .any(|g| g != "global" && g != "not_available");
+    if unusual_label {
         let mut parts = Vec::new();
         if !stats.request_speeds.is_empty() {
             parts.push(format!("speed {}", list(&stats.request_speeds)));
@@ -3383,12 +3528,6 @@ fn read_text(report: &Report, style: Style) -> String {
         ));
     }
     if let Some(cost) = &stats.tool_estimated_cost {
-        let by_model = cost
-            .by_model
-            .iter()
-            .map(|(model, usd)| format!("{model} {}", usd_text(*usd)))
-            .collect::<Vec<_>>()
-            .join(", ");
         let unknown = if stats.cost_state_sessions_unknown_model_cost > 0 {
             format!(
                 "; sessions with a model the tool has no price for: {}",
@@ -3398,7 +3537,7 @@ fn read_text(report: &Report, style: Style) -> String {
             String::new()
         };
         info.push(format!(
-            "cost-state: {} entries in {} sessions; {} {} (last state per session, the tool's own list-price estimate, not a bill and not an agentmeter figure; shown apart from every cost agentmeter calculates): {by_model}{unknown}",
+            "cost-state: {} entries in {} sessions; {} {} (last state per session, the tool's own list-price estimate, not a bill and not an agentmeter figure; shown apart from every cost agentmeter calculates){unknown}",
             count(stats.cost_state_entries),
             count(stats.cost_state_sessions),
             cost.label,
@@ -3406,10 +3545,7 @@ fn read_text(report: &Report, style: Style) -> String {
         ));
     }
     if !stats.unknown_types.is_empty() {
-        notes.push(format!(
-            "unknown entry types: {}",
-            list(&stats.unknown_types)
-        ));
+        notes.push(unknown_types_text(&stats.unknown_types));
     }
     if !stats.unknown_usage_fields.is_empty() {
         notes.push(format!(
@@ -3524,6 +3660,34 @@ fn retention_text(
         out += &line(note, "retention", h.text.clone());
     }
     out
+}
+
+/// The count of unknown entry types and their lines, with the three most frequent.
+fn unknown_types_text(types: &std::collections::BTreeMap<String, u64>) -> String {
+    const SHOWN: usize = 3;
+    let plural =
+        |n: u64, one: &str, many: &str| format!("{} {}", count(n), if n == 1 { one } else { many });
+    let mut ranked: Vec<(&String, &u64)> = types.iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let top = ranked
+        .iter()
+        .take(SHOWN)
+        .map(|(name, n)| format!("{name} ({})", count(**n)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shown = if ranked.len() > SHOWN {
+        format!(
+            "most frequent {top} +{} more (--json lists all)",
+            ranked.len() - SHOWN
+        )
+    } else {
+        top
+    };
+    format!(
+        "unknown entry types: {} in {}; {shown}",
+        plural(types.len() as u64, "type", "types"),
+        plural(types.values().sum(), "line", "lines")
+    )
 }
 
 fn list(map: &std::collections::BTreeMap<String, u64>) -> String {
@@ -3796,6 +3960,9 @@ fn json_source(report: &Report) -> Value {
     if let Some(v) = report.ai_report {
         put("ai_report", json!(v));
     }
+    if let Some(v) = report.tasks {
+        put("tasks", json!(v));
+    }
     if let Some(v) = report.findings {
         put("verdict", json!(v.verdict));
         put("findings", json!(v.findings));
@@ -3838,6 +4005,315 @@ pub fn capture_comparison_text(
                 8,
             );
         }
+    }
+    out
+}
+
+/// `--task-list`: one line per task in the task file.
+pub fn task_list_text(file: &str, tasks: &[agentmeter_core::tasks::Task], style: Style) -> String {
+    use agentmeter_core::time::format_iso;
+    let mut out = heading(style, "TASKS (experimental)");
+    out += &wrap(style, file, "  stored in  ", "             ", 13);
+    if tasks.is_empty() {
+        out += "  none\n";
+    }
+    for t in tasks {
+        let variant = t
+            .variant
+            .as_ref()
+            .map_or(String::new(), |v| format!(" · variant {v}"));
+        let window = match t.end_ms {
+            Some(end) => format!("{} to {}", format_iso(t.start_ms), format_iso(end)),
+            None => format!("{} · open", format_iso(t.start_ms)),
+        };
+        let outcome = t
+            .outcome
+            .as_ref()
+            .map_or(String::new(), |o| format!(" · {o}"));
+        let rating = t.rating.map_or(String::new(), |r| format!(" · rating {r}"));
+        out += &wrap(
+            style,
+            &format!(
+                "{} `{}` · {}{variant} · {window}{outcome}{rating}",
+                t.id, t.label, t.project
+            ),
+            "  ",
+            "    ",
+            2,
+        );
+    }
+    out
+}
+
+/// A session id short enough for a line.
+fn short_session(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// `--tasks`: per closed task its window, figures and the sessions around it; open tasks; the
+/// variants side by side.
+fn tasks_text(r: &agentmeter_core::tasks::TasksReport, style: Style) -> String {
+    use agentmeter_core::tasks::Spread;
+    let mut out = heading(
+        style,
+        "TASKS (experimental: windows you set; outcome and rating self-reported)",
+    );
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
+    out += &row("note", r.notice);
+    out += &row("attribution", r.attribution);
+    out += &row(
+        "prices",
+        &match &r.prices {
+            Some(p) => format!(
+                "{} as of {} · {}{} · {}",
+                p.snapshot_id
+                    .as_ref()
+                    .map_or("table of agentmeter.toml".to_owned(), |id| format!(
+                        "snapshot {id}"
+                    )),
+                p.retrieved_at,
+                p.currency,
+                if p.currency == "EUR" {
+                    ""
+                } else {
+                    ", amounts in EUR at its exchange rate"
+                },
+                p.source
+            ),
+            None => "none: tokens only, no cost (give --prices or a price table)".to_owned(),
+        },
+    );
+    if r.tasks.is_empty() && r.open.is_empty() {
+        out += &row("tasks", "none marked in this period");
+    }
+    for t in &r.tasks {
+        let variant = t
+            .variant
+            .as_ref()
+            .map_or(String::new(), |v| format!(" · variant {v}"));
+        out += &format!(
+            "\n{}\n",
+            style.bold(&format!("  {} {}{variant} · {}", t.id, t.label, t.project))
+        );
+        out += &row(
+            "window",
+            &format!("{} to {} ({})", t.from, t.to, duration(t.duration_ms)),
+        );
+        out += &row(
+            "requests",
+            &format!(
+                "{} ({} main, {} sub-agent) in {} session(s)",
+                count(t.requests),
+                count(t.main_requests),
+                count(t.sub_requests),
+                t.sessions.len()
+            ),
+        );
+        let k = &t.tokens;
+        out += &row(
+            "tokens",
+            &format!(
+                "{} · fresh {} · cache read {} · cache write 5m {} · 1h {} · output {}",
+                tokens(t.total_tokens),
+                tokens(k.fresh),
+                tokens(k.cache_read),
+                tokens(k.cache_write_5m),
+                tokens(k.cache_write_1h),
+                tokens(k.output)
+            ),
+        );
+        if !t.models.is_empty() {
+            let models: Vec<String> = t
+                .models
+                .iter()
+                .map(|m| format!("{} ({})", m.model, count(m.requests)))
+                .collect();
+            out += &row("models", &models.join(", "));
+        }
+        out += &row(
+            "cost",
+            &match &t.cost {
+                _ if t.requests == 0 => "none: no request of the project in the window".to_owned(),
+                Some(a) => amount_text(a),
+                None => "no price (tokens only)".to_owned(),
+            },
+        );
+        for u in &t.unpriced {
+            out += &row(
+                "",
+                &format!(
+                    "  {}: {} request(s), {}",
+                    u.model,
+                    count(u.requests),
+                    u.reason
+                ),
+            );
+        }
+        let rating = t
+            .rating
+            .map_or("no rating".to_owned(), |r| format!("rating {r}"));
+        out += &row(
+            "outcome",
+            &format!("{} · {rating} (self-reported)", t.outcome),
+        );
+        let partial: Vec<String> = t
+            .sessions
+            .iter()
+            .filter(|s| s.started_before || s.continued_after)
+            .map(|s| {
+                let side = match (s.started_before, s.continued_after) {
+                    (true, true) => "before and after",
+                    (true, false) => "before",
+                    _ => "after",
+                };
+                format!("{} (also {side})", short_session(&s.session))
+            })
+            .collect();
+        if !partial.is_empty() {
+            out += &row(
+                "partly counted",
+                &format!(
+                    "{} session(s) with requests outside the window: {}",
+                    partial.len(),
+                    partial.join(", ")
+                ),
+            );
+        }
+        if !t.parallel.is_empty() {
+            let mut projects: Vec<(String, usize, u64)> = Vec::new();
+            for p in &t.parallel {
+                match projects.iter_mut().find(|(name, _, _)| *name == p.project) {
+                    Some(e) => {
+                        e.1 += 1;
+                        e.2 += p.requests;
+                    }
+                    None => projects.push((p.project.clone(), 1, p.requests)),
+                }
+            }
+            let named: Vec<String> = if style.explain {
+                t.parallel
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} {} ({} requests)",
+                            p.project,
+                            short_session(&p.session),
+                            count(p.requests)
+                        )
+                    })
+                    .collect()
+            } else {
+                projects
+                    .iter()
+                    .map(|(p, n, req)| format!("{p} ({n} session(s), {} requests)", count(*req)))
+                    .collect()
+            };
+            out += &row("parallel", &format!("not counted: {}", named.join(", ")));
+        }
+    }
+    if !r.open.is_empty() {
+        out += &format!("\n{}\n", style.bold("  Open (not costed until ended)"));
+        for o in &r.open {
+            let variant = o
+                .variant
+                .as_ref()
+                .map_or(String::new(), |v| format!(" · variant {v}"));
+            out += &row(
+                &o.id,
+                &format!("{}{variant} · {} · since {}", o.label, o.project, o.from),
+            );
+        }
+    }
+    let c = &r.comparison;
+    out += &format!("\n{}\n", style.bold("  Variants"));
+    let range = |s: &Spread, f: &dyn Fn(f64) -> String| {
+        format!("median {} ({} to {})", f(s.median), f(s.min), f(s.max))
+    };
+    for g in &c.groups {
+        let cost = g.cost_eur.as_ref().map_or_else(
+            || {
+                if r.prices.is_some() {
+                    "cost not complete".to_owned()
+                } else {
+                    "no price".to_owned()
+                }
+            },
+            |s| format!("cost {}", range(s, &eur)),
+        );
+        let o = &g.outcome_pct;
+        let rating = g.rating_median.map_or("no rating".to_owned(), |m| {
+            format!("rating median {m} ({} rated)", g.rated)
+        });
+        out += &row(
+            &g.variant,
+            &format!(
+                "n = {} · {cost} · tokens {} · duration median {} · requests median {} · \
+                 done {}%, failed {}%, abandoned {}%, unknown {}% · {rating}",
+                g.n,
+                range(&g.total_tokens, &|v| tokens(v.round() as u64)),
+                duration(g.duration_ms.median.round() as i64),
+                g.requests.median,
+                o.done,
+                o.failed,
+                o.abandoned,
+                o.unknown
+            ),
+        );
+    }
+    if c.without_variant > 0 {
+        out += &row(
+            "no variant",
+            &format!("{} closed task(s), not grouped", c.without_variant),
+        );
+    }
+    out += &row("statement", &c.statement);
+    for d in &c.differences {
+        let show = |v: f64| match d.metric {
+            "cost_eur" => eur(v.abs()),
+            "total_tokens" => tokens(v.abs().round() as u64),
+            "duration_ms" => duration(v.abs().round() as i64),
+            _ => format!("{}", (v.abs() * 100.0).round() / 100.0),
+        };
+        let sign = if d.difference < 0.0 { "-" } else { "+" };
+        out += &row(
+            "difference",
+            &format!(
+                "{} median: {} {} against {} {} ({sign}{})",
+                match d.metric {
+                    "cost_eur" => "cost",
+                    "total_tokens" => "tokens",
+                    "duration_ms" => "duration",
+                    other => other,
+                },
+                d.variant,
+                show(d.median),
+                d.reference,
+                show(d.reference_median),
+                show(d.difference)
+            ),
+        );
+    }
+    for x in &c.confounders {
+        out += &row("confounder", x);
+    }
+    if style.explain {
+        out += &row("hypothesis", &c.hypothesis.statement);
+        out += &row("test", &c.hypothesis.test);
+        out += &row("refuted if", &c.hypothesis.falsified_if);
+    }
+    out += &format!("\n{}\n", style.bold("  Not determinable"));
+    for n in &r.not_determinable {
+        out += &wrap(
+            style,
+            &n.reason,
+            &format!("    {}: ", n.topic),
+            "      ",
+            6 + n.topic.chars().count() + 2,
+        );
+    }
+    if !style.explain {
+        out += &explain_hint(style);
     }
     out
 }
@@ -3892,6 +4368,48 @@ mod tests {
 
     const FILE: &str =
         "-Users-me-GitHub-ai-agent-config/76c6c7ec-4dbe-4027-b596-a6e9912d95e2.jsonl";
+
+    #[test]
+    fn unknown_types_show_counts_and_the_three_most_frequent() {
+        let types: std::collections::BTreeMap<String, u64> =
+            [("a", 5), ("b", 1_200), ("c", 7), ("d", 300), ("e", 7)]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect();
+        assert_eq!(
+            unknown_types_text(&types),
+            "unknown entry types: 5 types in 1,519 lines; most frequent b (1,200), d (300), c (7) +2 more (--json lists all)"
+        );
+        let one = [("x".to_owned(), 1)].into_iter().collect();
+        assert_eq!(
+            unknown_types_text(&one),
+            "unknown entry types: 1 type in 1 line; x (1)"
+        );
+    }
+
+    #[test]
+    fn day_rows_sum_to_months_with_the_cache_share_weighted_by_input() {
+        let day = |date: &str, requests, input, pct, compactions| agentmeter_core::report::DayRow {
+            date: date.to_owned(),
+            requests,
+            input,
+            cache_read_pct: pct,
+            compactions,
+        };
+        let rows = month_rows(&[
+            day("2026-01-30", 2, 100, 50.0, 1),
+            day("2026-01-31", 3, 300, 90.0, 0),
+            day("2026-03-01", 1, 10, 0.0, 2),
+        ]);
+        let got: Vec<(&str, u64, u64, u64)> = rows
+            .iter()
+            .map(|r| (r.label.as_str(), r.requests, r.input, r.compactions))
+            .collect();
+        assert_eq!(got, [("2026-01", 5, 400, 1), ("2026-03", 1, 10, 2)]);
+        // (50 + 270) of 400 tokens read from the cache.
+        assert!((rows[0].cache_read_pct - 80.0).abs() < 1e-9);
+        assert_eq!(rows[1].cache_read_pct, 0.0);
+    }
 
     #[test]
     fn evidence_breaks_after_a_slash_and_before_the_event() {

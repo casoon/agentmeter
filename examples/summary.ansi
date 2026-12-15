@@ -10,12 +10,9 @@
   [1;92m✔[0m quality   every line readable
   [1;93m⚠[0m limit     9 files without usage
   [1;93m⚠[0m limit     66 usage lines without cache lifetime split (5 min / 1 h)
-  [1;93m⚠[0m limit     unknown entry types: agent-setting (343), artifact-autoreact-ledger (285),
-              artifact-comment-monitor (55), bridge-session (52,983),
-              data-flow-incomplete (78), data-flow-records (136,532), denial-counts
-              (170), derived-from (357), failed (1), fork-context-ref (10), frame-link
-              (1,319), launched (9), pr-link (25,982), result (122), started (129),
-              tools-used (8,996), worktree-state (71)
+  [1;93m⚠[0m limit     unknown entry types: 17 types in 227,442 lines; most frequent
+              data-flow-records (136,532), bridge-session (52,983), pr-link (25,982) +14
+              more (--json lists all)
   [2m·[0m info      364,009 duplicate lines merged, 0 sub-agent replays dropped
 
 [1;96mSUMMARY[0m

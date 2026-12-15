@@ -20,6 +20,7 @@ daily file is not read; days without requests in the logs show as such.
 agentmeter --economics                         # this month, price table of agentmeter.toml
 agentmeter --economics --prices <id>           # priced with a snapshot
 agentmeter --economics --cache-hit 40,80,95    # your own hit rate levels for the what-if
+agentmeter --economics --explain               # with assumptions and the reading of each section
 agentmeter --economics --tool claude --json
 ```
 
@@ -37,6 +38,16 @@ agentmeter --economics --tool claude --json
 `null`). A price that is missing never turns into 0. Each section ends with its reading in three
 parts that stay apart: **observation** (what the logs show), **interpretation** (what that means
 and does not mean) and **hypothesis** (a statement with the test that would refute it).
+
+## Short text and `--explain`
+
+The text output shows each section's figures with the kind of every amount, and leaves out the
+assumption lists and the readings; its last line points to `--explain`. With `--explain` the text
+holds them all, and five outliers of the cost-state check become ten. Always shown: the note at the
+top, the price snapshot with its hash and validity, the quota note (once) and what cannot be
+determined. `--explain` works the same for `--scenario` (assumption lines, caveats, sub-agent
+hypotheses) and `--actuals` (the test and refutation of each possible cause). `--json` holds
+everything either way.
 
 ## Cost components
 

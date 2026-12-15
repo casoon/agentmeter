@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "retrieved_at": "2026-11-01",
+  "source": "synthetic test prices, provider C (made up, not a price list): provider A's USD prices without an exchange rate",
+  "currency": "USD",
+  "entries": [
+    {
+      "model": "m-main",
+      "origin": "manual",
+      "quality": "listed",
+      "source": "synthetic",
+      "retrieved_at": "2026-11-01",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": {
+        "input": 4,
+        "output": 20,
+        "cache_read": 0.4,
+        "cache_write_5m": 5,
+        "cache_write_1h": 8
+      }
+    },
+    {
+      "model": "m-sub",
+      "origin": "manual",
+      "quality": "listed",
+      "source": "synthetic",
+      "retrieved_at": "2026-11-01",
+      "valid_from": null,
+      "valid_to": null,
+      "rates": {
+        "input": 2,
+        "output": 10,
+        "cache_read": 0.2,
+        "cache_write_5m": 2.5,
+        "cache_write_1h": 4
+      }
+    }
+  ]
+}

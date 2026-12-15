@@ -937,6 +937,11 @@ fn payload<'a, T: serde::Deserialize<'a>>(line: &'a RawLine) -> Option<T> {
         .and_then(|raw| serde_json::from_str(raw.get()).ok())
 }
 
+/// The project name the Codex logs give a working directory; `None` for a root.
+pub fn project_for_dir(cwd: &str) -> Option<String> {
+    project_name(cwd)
+}
+
 /// Last path component of the working directory, the project name shown in reports.
 fn project_name(cwd: &str) -> Option<String> {
     cwd.trim_end_matches(['/', '\\'])

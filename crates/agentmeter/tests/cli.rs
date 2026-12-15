@@ -332,6 +332,7 @@ fn documented_json_fields_equal_the_real_ones() {
             !path.starts_with("sources[].economics")
                 && !path.starts_with("sources[].scenario")
                 && !path.starts_with("actuals")
+                && !path.starts_with("sources[].tasks")
                 // Has its own test: the fixture here names no pricier model.
                 && path != "sources[].subagents.model_hints[]"
         })
@@ -339,6 +340,7 @@ fn documented_json_fields_equal_the_real_ones() {
             if path == "sources[]" {
                 fields.remove("economics");
                 fields.remove("scenario");
+                fields.remove("tasks");
             }
             if path == "root" {
                 fields.remove("actuals");
@@ -2048,6 +2050,66 @@ fn gaps_are_counted_with_longest_run_and_never_called_a_loss() {
 }
 
 #[test]
+fn more_than_31_day_rows_are_shown_as_months() {
+    // 40 days with requests: months; the last 31 of them: days.
+    let days: Vec<i64> = (1..=40).collect();
+    let dir = gap_config("months", &days, None);
+    let text = String::from_utf8(run_dir(&dir, &[]).stdout).unwrap();
+    assert!(
+        text.contains("MONTHS (UTC)") && !text.contains("DAYS (UTC)"),
+        "{text}"
+    );
+    assert!(text.contains("40 days with requests; --since 31d"));
+    let months = text
+        .lines()
+        .filter(|l| l.len() > 9 && l[2..9].chars().all(|c| c.is_ascii_digit() || c == '-'))
+        .filter(|l| l.as_bytes()[9] == b' ')
+        .count();
+    assert!((2..=3).contains(&months), "{text}");
+    // The JSON keeps one row per day.
+    let v = json_of(&dir, &["--json"]);
+    assert_eq!(
+        v["sources"][0]["summary"]["days"].as_array().unwrap().len(),
+        40
+    );
+    let text = String::from_utf8(run_dir(&dir, &["--since", "31d"]).stdout).unwrap();
+    assert!(
+        text.contains("DAYS (UTC)") && !text.contains("MONTHS (UTC)"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_read_block_lists_only_what_says_something() {
+    // A single unknown type is listed with its count; the default speed label alone is not.
+    let text = String::from_utf8(run("epoch-current", &[]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("unknown entry types: 1 type in 1 line; future-event (1)"),
+        "{flat}"
+    );
+    assert!(!flat.contains("the log's own labels"), "{flat}");
+    // Fast mode and a region other than global are shown; the cost-state line keeps its
+    // total and disclaimer but not the per-model list, which the JSON keeps.
+    let text = String::from_utf8(run("cost-state", &[]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("speed fast (1)"), "{flat}");
+    assert!(flat.contains("estimated by the tool $0.63"));
+    assert!(flat.contains("not a bill and not an agentmeter figure"));
+    assert!(flat.contains("sessions with a model the tool has no price for: 1"));
+    assert!(!flat.contains("m-a $"), "{flat}");
+    let v = json("cost-state", &["--json"]);
+    assert!(v["data_quality"]["tool_estimated_cost"]["by_model"]["m-a"].is_number());
+    // Cache-miss reasons stay in the JSON, not in the READ block.
+    let v = json("epoch-agent-meta", &["--json"]);
+    let reasons = &v["data_quality"]["cache_miss_reasons"];
+    assert!(!reasons.as_object().unwrap().is_empty(), "{reasons}");
+    let text = String::from_utf8(run("epoch-agent-meta", &[]).stdout).unwrap();
+    assert!(!text.contains("cache misses with a reason"));
+}
+
+#[test]
 fn a_period_without_gaps_or_with_one_day_shows_no_hint() {
     for (name, days) in [("none", &[3i64, 2, 1][..]), ("one", &[2][..])] {
         let dir = gap_config(name, days, None);
@@ -3472,17 +3534,22 @@ fn economics_break_even_always_has_a_range_assumptions_and_the_quota_sentence() 
     );
     assert!(reading["hypothesis"]["falsified_if"].is_string());
 
-    // The text always carries the sentence, the assumptions and the range.
+    // The text always carries the sentence and the range; --explain adds the assumptions.
     let text = String::from_utf8(eco.run("economics", &[]).stdout).unwrap();
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
         sentence,
         "range basis",
-        "Each day costs the monthly price",
         "Break-even, subscription against API list prices",
     ] {
         assert!(flat.contains(part), "{part} in the break-even text");
     }
+    // The quota sentence once, not repeated inside an interpretation.
+    assert_eq!(flat.matches(sentence).count(), 1);
+    assert!(!flat.contains("Each day costs the monthly price"));
+    let text = String::from_utf8(eco.run("economics", &["--explain"]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Each day costs the monthly price"));
 
     // Without a declared plan there is no break-even, and still the sentence and the
     // assumptions: no figure, but no unqualified silence either.
@@ -3510,6 +3577,52 @@ fn economics_break_even_always_has_a_range_assumptions_and_the_quota_sentence() 
     assert_eq!(b["quota"], sentence);
     assert!(!b["assumptions"].as_array().unwrap().is_empty());
     assert!(b["equivalent"].is_null());
+}
+
+#[test]
+fn economics_text_keeps_the_evidence_block_for_explain() {
+    let eco = eco("eco-explain");
+    let short = String::from_utf8(eco.run("economics", &[]).stdout).unwrap();
+    let long = String::from_utf8(eco.run("economics", &["--explain"]).stdout).unwrap();
+    // `observed` also names the observed hit rate of the cache what-if, a figure.
+    let evidence = ["  interpreted ", "  hypothesis ", "  refuted if "];
+    for label in evidence {
+        assert!(!short.contains(label), "{label} without --explain");
+        assert!(long.contains(label), "{label} with --explain");
+    }
+    let hint = "assumptions, hypotheses and how to test them: --explain";
+    assert!(short.trim_end().ends_with(hint));
+    assert!(!long.contains(hint));
+    // The honesty limits stay in both: the note, the prices, the quota, every kind label and
+    // what cannot be determined.
+    for text in [&short, &long] {
+        for part in [
+            "  note ",
+            "  prices ",
+            "  quota ",
+            "[reconstructed]",
+            "[declared]",
+            "[scenario]",
+            "Not determinable",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+    // The figures are the same lines in both.
+    let figures = |t: &str| {
+        t.lines()
+            .filter(|l| l.contains("€"))
+            .filter(|l| !evidence.iter().any(|e| l.starts_with(e)))
+            .count()
+    };
+    assert!(figures(&short) > 0 && figures(&short) <= figures(&long));
+}
+
+#[test]
+fn explain_needs_a_cost_report() {
+    let out = run("economics", &["--explain"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--explain needs"));
 }
 
 #[test]
@@ -3865,6 +3978,67 @@ fn scenario_rows_match_the_hand_calculation() {
         &row(sub, "m-local", "alt-1")["delta_vs_baseline_eur"],
         -0.2681,
     );
+}
+
+#[test]
+fn scenario_books_in_one_currency_compare_in_it_when_one_has_no_rate() {
+    let s = scn("scn-currency");
+    // C lists A's USD prices without an exchange rate.
+    let c = import_json(
+        &s.store,
+        &fixtures().join("scenario/prices-c.json"),
+        &["--format", "agentmeter"],
+    )["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = s.run(&["--scenario-prices", &c, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let e = &v["sources"][0]["scenario"];
+    assert_eq!(e["assumptions"]["amount_currency"], "USD");
+    let all = &e["provider_model"];
+    // 0.922 USD as run, not converted with A's rate.
+    close(&all["baseline"]["eur"], 0.922);
+    let at_c = row(all, "", "alt-1");
+    assert_eq!(at_c["comparable"], true);
+    close(&at_c["eur"], 0.922);
+    close(&at_c["delta_vs_baseline_eur"], 0.0);
+    let text = String::from_utf8(s.run(&["--scenario-prices", &c]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Every amount is in USD"), "{flat}");
+    assert!(flat.contains("$0.9220 [reconstructed]"), "{flat}");
+    assert!(!flat.contains("not comparable"), "{flat}");
+}
+
+#[test]
+fn scenario_text_keeps_caveats_and_hypotheses_for_explain() {
+    let s = scn("scn-explain");
+    let args = ["--scenario-prices", &s.b, "--scenario-model", "m-local"];
+    let short = String::from_utf8(s.run(&args).stdout).unwrap();
+    let mut explained = args.to_vec();
+    explained.push("--explain");
+    let long = String::from_utf8(s.run(&explained).stdout).unwrap();
+    for label in [
+        "  caveat ",
+        "  hypothesis ",
+        "  refuted if ",
+        "  token factor ",
+    ] {
+        assert!(!short.contains(label), "{label} without --explain");
+        assert!(long.contains(label), "{label} with --explain");
+    }
+    for text in [&short, &long] {
+        for part in [
+            "  note ",
+            "  baseline ",
+            "  currency ",
+            "[scenario]",
+            "Not determinable",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+    assert!(short.contains("how to test them: --explain"));
 }
 
 #[test]
@@ -4253,6 +4427,16 @@ fn actuals_match_the_hand_calculation_and_keep_the_kinds_apart() {
             assert!(!c[field].as_str().unwrap().is_empty(), "{c}");
         }
     }
+    // The text names the causes as hypotheses; their tests come with --explain.
+    let book = t.scn.a.clone();
+    let text = |extra: &[&str]| {
+        String::from_utf8(t.run_with(&book, &["own-november.json"], extra).stdout).unwrap()
+    };
+    let (short, long) = (text(&[]), text(&["--explain"]));
+    assert!(short.contains("logs_incomplete (hypothesis)"), "{short}");
+    assert!(!short.contains("  test: ") && long.contains("  test: "));
+    assert!(!short.contains("refuted if: ") && long.contains("refuted if: "));
+    assert!(short.contains("how to test them: --explain") && !long.contains("--explain"));
     // File with its hash as origin.
     assert_eq!(r["origin"][0]["file"], "own-november.json");
     assert_eq!(r["origin"][0]["sha256"].as_str().unwrap().len(), 64);
@@ -4580,4 +4764,378 @@ fn documented_actuals_fields_equal_the_real_ones() {
             object.as_object().unwrap().keys().cloned().collect();
         assert_eq!(&actual, fields, "fields of {path}");
     }
+}
+
+// ---- tasks (--task-*, --tasks) ----
+
+/// Claude logs of two projects: `demo` (`m-main` priced by provider A, `m-x` not) and `other`,
+/// whose session runs in the same hour. Returns the config dir.
+fn task_logs(name: &str) -> std::path::PathBuf {
+    let dir = temp_store(&format!("{name}-logs"));
+    let line = |session: &str, ts: &str, id: &str, model: &str, fresh: u64| {
+        format!(
+            r#"{{"type":"assistant","uuid":"{id}","parentUuid":null,"sessionId":"{session}","timestamp":"{ts}","version":"2.1.345","isSidechain":false,"message":{{"id":"msg_{id}","role":"assistant","model":"{model}","content":[],"usage":{{"input_tokens":{fresh},"output_tokens":100,"cache_read_input_tokens":10000,"cache_creation_input_tokens":3000,"cache_creation":{{"ephemeral_5m_input_tokens":2000,"ephemeral_1h_input_tokens":1000}}}}}}}}"#
+        )
+    };
+    let demo = dir.join("projects/-Users-me-GitHub-demo");
+    let other = dir.join("projects/-Users-me-GitHub-other");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let s1 = [
+        line("s1", "2026-11-10T09:00:00.000Z", "a0", "m-main", 500),
+        line("s1", "2026-11-10T10:00:00.000Z", "a1", "m-main", 1000),
+        line("s1", "2026-11-10T10:10:00.000Z", "a2", "m-main", 2000),
+        line("s1", "2026-11-10T10:20:00.000Z", "a3", "m-x", 4000),
+        line("s1", "2026-11-10T11:00:00.000Z", "a4", "m-main", 8000),
+    ];
+    std::fs::write(demo.join("s1.jsonl"), s1.join("\n") + "\n").unwrap();
+    let s2 = [line("s2", "2026-11-10T10:30:00.000Z", "b1", "m-main", 1)];
+    std::fs::write(other.join("s2.jsonl"), s2.join("\n") + "\n").unwrap();
+    dir
+}
+
+/// Runs in `cwd` with the logs of `config`, a private data dir and no real config file.
+fn in_tasks(store: &Path, config: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_agentmeter"))
+        .args(args)
+        .current_dir(cwd)
+        .env("CLAUDE_CONFIG_DIR", config)
+        .env("CODEX_HOME", fixtures().join("does-not-exist"))
+        .env("AGENTMETER_DATA_DIR", store)
+        .env("XDG_CONFIG_HOME", store.join("no-config"))
+        .env("HOME", store)
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap()
+}
+
+fn ok(out: Output) -> serde_json::Value {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null)
+}
+
+#[test]
+fn tasks_are_started_ended_added_listed_and_deleted_with_stable_ids() {
+    let store = temp_store("tasks-trip");
+    let logs = task_logs("tasks-trip");
+    // A working directory the Claude Code logs would name `demo`.
+    let cwd = store.join("home/GitHub/demo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let run = |args: &[&str]| in_tasks(&store, &logs, &cwd, args);
+    let started = ok(run(&[
+        "--task-start",
+        "fix the parser",
+        "--variant",
+        "a",
+        "--json",
+    ]));
+    assert_eq!(started["started"]["id"], "t1");
+    assert_eq!(started["started"]["project"], "demo");
+    assert!(started["started"]["end"].is_null());
+    // One open task per project.
+    let again = run(&["--task-start", "other"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("still open"));
+    let ended = ok(run(&[
+        "--task-end",
+        "--outcome",
+        "done",
+        "--rating",
+        "4",
+        "--json",
+    ]));
+    assert_eq!(ended["ended"]["outcome"], "done");
+    assert_eq!(ended["ended"]["rating"], 4);
+    assert_eq!(run(&["--task-end"]).status.code(), Some(1));
+    let added = ok(run(&[
+        "--task-add",
+        "later",
+        "--project",
+        "other",
+        "--from",
+        "2026-11-10T10:00:00Z",
+        "--to",
+        "2026-11-10",
+        "--json",
+    ]));
+    assert_eq!(added["added"]["id"], "t2");
+    assert_eq!(added["added"]["outcome"], "unknown");
+    // A date as --to is the end of that day.
+    assert_eq!(added["added"]["end"], "2026-11-11T00:00:00Z");
+    let list = ok(run(&["--task-list", "--json"]));
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 2);
+    ok(run(&["--task-delete", "t2"]));
+    assert_eq!(run(&["--task-delete", "t2"]).status.code(), Some(1));
+    // An id is never given twice.
+    let added = ok(run(&[
+        "--task-add",
+        "again",
+        "--from",
+        "2026-11-10",
+        "--to",
+        "2026-11-10",
+        "--json",
+    ]));
+    assert_eq!(added["added"]["id"], "t3");
+    let text = String::from_utf8(run(&["--task-list"]).stdout).unwrap();
+    assert!(text.contains("t1 `fix the parser` · demo · variant a"));
+    assert!(text.contains("t3 `again`") && !text.contains("t2 "));
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
+#[test]
+fn the_task_file_holds_only_the_allowed_keys() {
+    let store = temp_store("tasks-keys");
+    let logs = task_logs("tasks-keys");
+    let cwd = store.join("secret-place/GitHub/demo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let run = |args: &[&str]| in_tasks(&store, &logs, &cwd, args);
+    ok(run(&["--task-start", "one", "--variant", "a"]));
+    ok(run(&["--task-end", "--outcome", "failed", "--rating", "2"]));
+    ok(run(&["--task-start", "two"]));
+    ok(run(&[
+        "--task-add",
+        "three",
+        "--from",
+        "2026-11-10",
+        "--to",
+        "2026-11-11",
+        "--project",
+        "x",
+    ]));
+    let text = std::fs::read_to_string(store.join("tasks.json")).unwrap();
+    assert!(!text.contains("secret-place") && !text.contains("GitHub"));
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let keys =
+        |o: &serde_json::Value| -> Vec<String> { o.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(keys(&v), ["next_id", "schema_version", "tasks"]);
+    assert_eq!(v["schema_version"], 1);
+    for task in v["tasks"].as_array().unwrap() {
+        assert_eq!(
+            keys(task),
+            [
+                "end", "id", "label", "outcome", "project", "rating", "start", "variant"
+            ]
+        );
+    }
+    assert_eq!(v["tasks"].as_array().unwrap().len(), 3);
+    // No temporary file is left next to it.
+    let files: Vec<_> = std::fs::read_dir(&store)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("tasks"))
+        .collect();
+    assert_eq!(files, ["tasks.json"]);
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
+#[test]
+fn task_options_need_their_action_and_stand_alone() {
+    let store = temp_store("tasks-calls");
+    let logs = task_logs("tasks-calls");
+    std::fs::create_dir_all(&store).unwrap();
+    for args in [
+        &["--variant", "a"][..],
+        &["--outcome", "done"],
+        &["--rating", "3"],
+        &["--task-end", "--rating", "6"],
+        &["--task-end", "--outcome", "great"],
+        &["--task-add", "x", "--from", "2026-11-10"],
+        &[
+            "--task-add",
+            "x",
+            "--from",
+            "2026-11-11",
+            "--to",
+            "2026-11-10T00:00:00Z",
+        ],
+        &["--task-start", "x", "--from", "2026-11-10"],
+        &["--task-start", " "],
+        &["--task-start", "x", "--variant", "a b"],
+        &["--task-list", "--since", "7d"],
+        &["--task-list", "--project", "x"],
+        &["--task-start", "x", "--tasks"],
+        &["--task-start", "x", "--task-end"],
+        &["--tasks", "--project", "demo"],
+    ] {
+        let out = in_tasks(&store, &logs, &store, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!store.join("tasks.json").exists());
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
+/// A store with provider A's prices and, for `demo` from 10:00 to 11:00, five tasks of variant
+/// `a`, five of `b` and an open one.
+fn task_store(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    let store = temp_store(name);
+    let logs = task_logs(name);
+    let id = import_json(
+        &store,
+        &fixtures().join("scenario/prices-a.json"),
+        &["--format", "agentmeter"],
+    )["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (i, variant) in ["a", "a", "a", "a", "a", "b", "b", "b", "b", "b"]
+        .iter()
+        .enumerate()
+    {
+        let label = format!("task {i}");
+        let rating = format!("{}", 2 + i % 3);
+        ok(in_tasks(
+            &store,
+            &logs,
+            &store,
+            &[
+                "--task-add",
+                &label,
+                "--project",
+                "demo",
+                "--variant",
+                variant,
+                "--outcome",
+                "done",
+                "--rating",
+                &rating,
+                "--from",
+                "2026-11-10T10:00:00Z",
+                "--to",
+                "2026-11-10T11:00:00Z",
+            ],
+        ));
+    }
+    ok(in_tasks(
+        &store,
+        &logs,
+        &store,
+        &["--task-start", "open", "--project", "demo"],
+    ));
+    (store, logs, id)
+}
+
+#[test]
+fn a_task_costs_exactly_the_requests_of_its_project_in_its_window() {
+    let (store, logs, id) = task_store("tasks-sum");
+    let v = ok(in_tasks(
+        &store,
+        &logs,
+        &store,
+        &["--tasks", "--json", "--prices", &id],
+    ));
+    let t = &v["sources"][0]["tasks"];
+    let first = &t["tasks"][0];
+    // 10:00, 10:10 and 10:20 are inside; 09:00 and 11:00 (the end) are not.
+    assert_eq!(first["requests"], 3);
+    assert_eq!(first["tokens"]["fresh"], 1000 + 2000 + 4000);
+    assert_eq!(first["tokens"]["cache_read"], 30_000);
+    assert_eq!(first["total_tokens"], 7000 + 30_000 + 9000 + 300);
+    // m-main priced at A (USD, 0.5 EUR per USD): fresh 4, output 20, read 0.4, 5m 5, 1h 8 per
+    // million; m-x has no price, so the figure is a lower bound, never 0.
+    let main = |fresh: f64| {
+        (fresh * 4.0 + 100.0 * 20.0 + 10_000.0 * 0.4 + 2000.0 * 5.0 + 1000.0 * 8.0) / 1e6 * 0.5
+    };
+    let by_hand = main(1000.0) + main(2000.0);
+    let cost = &first["cost"];
+    assert!(
+        (cost["eur"].as_f64().unwrap() - by_hand).abs() < 1e-8,
+        "{cost}"
+    );
+    assert_eq!(cost["completeness"], "lower_bound");
+    assert_eq!(cost["kind"], "reconstructed");
+    assert_eq!(first["unpriced"][0]["model"], "m-x");
+    // The session began before the window and went on after it; `other` ran in parallel.
+    assert_eq!(first["sessions"][0]["started_before"], true);
+    assert_eq!(first["sessions"][0]["continued_after"], true);
+    assert_eq!(first["parallel"][0]["project"], "other");
+    assert_eq!(first["parallel"][0]["requests"], 1);
+    assert_eq!(first["self_reported"], true);
+    assert_eq!(t["open"][0]["label"], "open");
+    // Five tasks a side: differences of medians, with the hypothesis and n.
+    let c = &t["comparison"];
+    assert_eq!(c["comparable"], true);
+    assert_eq!(c["groups"][0]["n"], 5);
+    assert!(c["hypothesis"]["falsified_if"].is_string());
+    // A lower bound in a group gives no cost median.
+    assert!(c["groups"][0]["cost_eur"].is_null());
+    let text =
+        String::from_utf8(in_tasks(&store, &logs, &store, &["--tasks", "--prices", &id]).stdout)
+            .unwrap();
+    assert!(text.contains("TASKS (experimental"));
+    assert!(text.contains("parallel        not counted: other (1 session(s), 1 requests)"));
+    assert!(text.contains("not a significance test"));
+    assert!(text.contains("self-reported") && text.contains("Not determinable"));
+    assert!(!text.contains("refuted if"));
+    let explained =
+        String::from_utf8(in_tasks(&store, &logs, &store, &["--tasks", "--explain"]).stdout)
+            .unwrap();
+    assert!(explained.contains("refuted if") && explained.contains("no price (tokens only)"));
+    for line in text.lines().chain(explained.lines()) {
+        assert!(line.chars().count() <= 88, "{line}");
+    }
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
+#[test]
+fn under_five_tasks_per_variant_the_figures_stand_without_a_statement() {
+    let (store, logs, _) = task_store("tasks-few");
+    let list = ok(in_tasks(&store, &logs, &store, &["--task-list", "--json"]));
+    for id in ["t6", "t7"] {
+        ok(in_tasks(&store, &logs, &store, &["--task-delete", id]));
+    }
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 11);
+    let v = ok(in_tasks(&store, &logs, &store, &["--tasks", "--json"]));
+    let c = &v["sources"][0]["tasks"]["comparison"];
+    assert_eq!(c["comparable"], false);
+    assert_eq!(c["statement"], "too few tasks to compare (n < 5)");
+    assert!(c["differences"].as_array().unwrap().is_empty());
+    assert_eq!(c["groups"][1]["n"], 3);
+    assert_eq!(c["groups"][1]["requests"]["median"], 3.0);
+    assert!(c["hypothesis"]["statement"].is_string());
+    // Without a price book: tokens only, the cost is null, never 0.
+    assert!(v["sources"][0]["tasks"]["prices"].is_null());
+    assert!(v["sources"][0]["tasks"]["tasks"][0]["cost"].is_null());
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
+#[test]
+fn documented_tasks_fields_equal_the_real_ones() {
+    let (store, logs, id) = task_store("tasks-doc");
+    let v = ok(in_tasks(
+        &store,
+        &logs,
+        &store,
+        &["--tasks", "--json", "--prices", &id],
+    ));
+    let documented: std::collections::BTreeMap<_, _> = documented_fields()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("sources[].tasks"))
+        .collect();
+    assert_eq!(
+        documented.len(),
+        17,
+        "the doc lists the tasks objects: {:?}",
+        documented.keys()
+    );
+    for (path, fields) in &documented {
+        let Some(object) = object_at(&v, path) else {
+            panic!("documented path {path} is not in the output");
+        };
+        let actual: std::collections::BTreeSet<String> =
+            object.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(&actual, fields, "fields of {path}");
+    }
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(&logs);
 }

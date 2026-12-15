@@ -359,3 +359,15 @@ fn speed_geo_and_web_searches_are_counted_per_merged_request() {
         (Some("fast"), Some("us"), 2)
     );
 }
+
+#[test]
+fn a_working_directory_gets_the_project_name_of_its_log_directory() {
+    use agentmeter_claude::project_for_dir;
+    assert_eq!(project_for_dir("/Users/me/GitHub/demo-app"), "demo-app");
+    assert_eq!(
+        project_for_dir("/Users/me/GitHub/demo-app/.claude/worktrees/feat"),
+        "demo-app"
+    );
+    // Outside a GitHub directory the whole path is the name, as for the log directory.
+    assert_eq!(project_for_dir("/work/demo.app"), "work-demo-app");
+}

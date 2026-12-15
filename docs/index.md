@@ -15,8 +15,9 @@ changelog lists every change.
 ## What it reports
 
 - A summary of requests, input, cache share, output (with the thinking share where the log
-  records it) and compactions over a period; for Codex also the rate-limit readings the log
-  carries, as the provider's share of each window used.
+  records it) and compactions over a period, per UTC day (per month when the period has more than
+  31 days); for Codex also the rate-limit readings the log carries, as the provider's share of
+  each window used.
 - Sessions and projects that account for most of the input.
 - [Findings](reference/findings/): observations and hints from rules over the same data, such as
   large contexts, cache rebuilds and the size of the first request. Each states how sure it is.
@@ -49,6 +50,13 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--actuals`: what you paid, from a file you give (your own format or an Anthropic cost report),
   beside the reconstruction of the same models and months; the deviation with possible causes as
   hypotheses, tax and fees as their own items. Read only, no network. See [Paid amounts](reference/actuals/).
+- `--task-start`, `--task-end`, `--task-add` and `--tasks` (experimental): tasks you mark as a
+  window in a project, with the requests, tokens and cost inside it, the sessions of other projects
+  in the same window named, and named variants compared by medians once each has 5 tasks. Outcome
+  and rating are self-reported. See [Tasks](reference/tasks/).
+- `--explain`: the cost reports above in text with their assumptions, caveats and the reading of
+  each section (observed, interpreted, hypothesis, test); without it the text shows the figures
+  and their kinds. See [Economics](reference/economics/#short-text-and---explain).
 - `--tool-calls`: repeated reads of the same file area, identical failed calls, very large outputs.
 - `--instructions <dir>`: the instruction files that apply to a directory, with size and load state.
 - `--skills`: installed Claude Code skills that were called, and those that were not observed.

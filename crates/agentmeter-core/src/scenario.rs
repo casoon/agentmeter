@@ -74,6 +74,9 @@ pub struct Assumptions {
     /// What happens to `speed` and region of the logged requests.
     pub speed_and_region: String,
     pub currency: String,
+    /// The currency of every amount of the report (the fields named `eur` included): `EUR`, or
+    /// the price currency all books share when one of them has no exchange rate to EUR.
+    pub amount_currency: String,
     /// All assumptions as sentences; never empty.
     pub items: Vec<String>,
 }
@@ -352,8 +355,9 @@ struct Valued {
     unpriced: BTreeMap<(String, String), u64>,
 }
 
-/// The cells priced with `book`, with the cache hit rate set to `hit` percent first if given.
-fn value(book: &PriceBook, c: &Collected, hit: Option<u32>) -> Valued {
+/// The cells priced with `book`, with the cache hit rate set to `hit` percent first if given, and
+/// converted with `factor` (`None`: the book has no rate to the report's currency).
+fn value(book: &PriceBook, c: &Collected, hit: Option<u32>, factor: Option<f64>) -> Valued {
     let (mut native, mut any, mut lower) = (0.0, false, c.any_unpriced);
     let mut unpriced = c.unpriced.clone();
     for (key, cell) in &c.cells {
@@ -389,7 +393,6 @@ fn value(book: &PriceBook, c: &Collected, hit: Option<u32>) -> Valued {
                 .or_default() += tokens.requests;
         }
     }
-    let factor = book.eur_factor();
     if factor.is_none() && c.tokens.total() > 0 {
         lower = true;
         unpriced.insert(
@@ -462,9 +465,9 @@ fn price_refs(book: &PriceBook, c: &Collected, now_ms: i64) -> Vec<PriceRef> {
         .collect()
 }
 
-fn baseline(book: &PriceBook, requests: &[&Request], now_ms: i64) -> Baseline {
+fn baseline(book: &PriceBook, factor: Option<f64>, requests: &[&Request], now_ms: i64) -> Baseline {
     let c = collect(requests, book, Target::AsRun, 1.0);
-    let v = value(book, &c, None);
+    let v = value(book, &c, None, factor);
     Baseline {
         requests: c.tokens.requests,
         amount: Amount::new(v.eur, v.lower, KIND_RECONSTRUCTED),
@@ -480,6 +483,8 @@ struct Spec<'a> {
     target: Target<'a>,
     book_id: &'a str,
     book: &'a PriceBook,
+    /// From the book's price currency to the report's.
+    factor: Option<f64>,
 }
 
 fn row<'a>(
@@ -490,7 +495,7 @@ fn row<'a>(
     hypothesis: Option<Hypothesis>,
 ) -> Row {
     let c = collect(requests, spec.book, spec.target, input.token_factor);
-    let v = value(spec.book, &c, None);
+    let v = value(spec.book, &c, None, spec.factor);
     let amount = Amount::new(v.eur, v.lower, KIND_SCENARIO);
     let unpriced = unpriced_rows(&v.unpriced);
     let base_exact = base.amount.completeness == "exact";
@@ -524,7 +529,7 @@ fn row<'a>(
         .hit_levels
         .iter()
         .map(|pct| {
-            let h = value(spec.book, &c, Some(*pct));
+            let h = value(spec.book, &c, Some(*pct), spec.factor);
             let amount = Amount::new(h.eur, h.lower, KIND_SCENARIO);
             HitRow {
                 hit_rate_pct: *pct,
@@ -597,7 +602,17 @@ const SUBAGENT_CAVEATS: [&str; 4] = [
     "Only the sub-agent requests of the month are priced; the main session is unchanged.",
 ];
 
-fn sentences(input: &Input, books: &[(String, &PriceBook)]) -> Assumptions {
+/// The price currency every book shares when one of them has no rate to EUR: the amounts are
+/// then compared in it, unconverted, instead of borrowing one book's rate for another. `None`
+/// when every book converts to EUR, or when the books list different currencies.
+fn shared_currency(books: &[(String, &PriceBook)]) -> Option<String> {
+    let first = &books.first()?.1.currency;
+    (books.iter().any(|(_, b)| b.eur_factor().is_none())
+        && books.iter().all(|(_, b)| &b.currency == first))
+    .then(|| first.clone())
+}
+
+fn sentences(input: &Input, books: &[(String, &PriceBook)], shared: Option<&str>) -> Assumptions {
     let factor = input.token_factor;
     let tokens = if factor == 1.0 {
         "as logged: the same tokens in every row".to_owned()
@@ -630,10 +645,16 @@ fn sentences(input: &Input, books: &[(String, &PriceBook)]) -> Assumptions {
             None => format!("{id}: {} without an exchange rate", b.currency),
         })
         .collect();
-    let currency = format!(
-        "Every amount is converted to EUR with the rate stored in its own book ({}); a book without a rate gives no EUR amount. Rates of different books may be from different days.",
-        currencies.join("; ")
-    );
+    let currency = match shared {
+        Some(c) => format!(
+            "Every amount is in {c}, the price currency all books list, unconverted: not every book has a rate to EUR ({}), and no book's rate is used for another.",
+            currencies.join("; ")
+        ),
+        None => format!(
+            "Every amount is converted to EUR with the rate stored in its own book ({}); a book without a rate gives no EUR amount. Rates of different books may be from different days.",
+            currencies.join("; ")
+        ),
+    };
     let items = vec![
         "Prices come from the books listed under `prices`, each with its snapshot id and day; a price names its own validity where the source does, otherwise it is the price of the day it was read.".to_owned(),
         format!("Token volume: {tokens}."),
@@ -650,6 +671,7 @@ fn sentences(input: &Input, books: &[(String, &PriceBook)]) -> Assumptions {
         cache,
         speed_and_region: speed,
         currency,
+        amount_currency: shared.unwrap_or("EUR").to_owned(),
         items,
     }
 }
@@ -675,6 +697,15 @@ pub fn report(input: &Input) -> ScenarioReport {
     for (i, b) in input.alternatives.iter().enumerate() {
         books.push((format!("alt-{}", i + 1), b));
     }
+
+    let shared = shared_currency(&books);
+    let factor = |b: &PriceBook| {
+        if shared.is_some() {
+            Some(1.0)
+        } else {
+            b.eur_factor()
+        }
+    };
 
     let section = |requests: &[&Request], subagent: bool| -> Section {
         let (unavailable, caveats): (Option<String>, &[&str]) = if requests.is_empty() {
@@ -708,7 +739,7 @@ pub fn report(input: &Input) -> ScenarioReport {
                 caveats: Vec::new(),
             };
         }
-        let base = baseline(input.book, requests, input.now_ms);
+        let base = baseline(input.book, factor(input.book), requests, input.now_ms);
         let mut specs: Vec<Spec> = Vec::new();
         if !subagent {
             for (id, book) in &books {
@@ -718,6 +749,7 @@ pub fn report(input: &Input) -> ScenarioReport {
                     target: Target::AsRun,
                     book_id: id,
                     book,
+                    factor: factor(book),
                 });
             }
         }
@@ -729,6 +761,7 @@ pub fn report(input: &Input) -> ScenarioReport {
                     target: Target::Model(model),
                     book_id: id,
                     book,
+                    factor: factor(book),
                 });
             }
         }
@@ -753,7 +786,7 @@ pub fn report(input: &Input) -> ScenarioReport {
     let provider_model = section(&in_month, false);
     let subagents = section(&subs, true);
 
-    let mut assumptions = sentences(input, &books);
+    let mut assumptions = sentences(input, &books, shared.as_deref());
     let mut unknown_validity = false;
     for (id, book) in &books {
         let mut stale =
@@ -975,6 +1008,71 @@ mod tests {
             .find(|x| x.prices == "baseline")
             .unwrap();
         close(same.delta_vs_baseline_eur, 0.0);
+    }
+
+    fn usd(id: &str, entries: Vec<Entry>, rate: Option<f64>) -> PriceBook {
+        PriceBook {
+            currency: "USD".to_owned(),
+            fx: rate.map(|rate| crate::prices::Fx {
+                from: "USD".to_owned(),
+                to: "EUR".to_owned(),
+                rate,
+                date: "2026-11-01".to_owned(),
+                source: "synthetic".to_owned(),
+                kind: "user".to_owned(),
+            }),
+            ..book(id, entries)
+        }
+    }
+
+    #[test]
+    fn books_in_one_currency_compare_in_it_when_one_has_no_rate() {
+        let t = [1_000_000, 2_000_000, 1_000_000, 0, 500_000];
+        let base = usd("a", vec![entry("m", A)], Some(0.5));
+        let other = usd("b", vec![entry("m", [2.0, 10.0, 0.2, 2.5, 4.0])], None);
+        let r = run(vec![request("m", false, t)], &base, &[other], &[], 1.0, &[]);
+        // In USD, unconverted: the baseline's rate is not borrowed for the other book.
+        assert_eq!(r.assumptions.amount_currency, "USD");
+        assert!(r.assumptions.currency.contains("in USD"));
+        close(
+            r.provider_model.baseline.as_ref().unwrap().amount.eur,
+            14.85,
+        );
+        let row = r
+            .provider_model
+            .rows
+            .iter()
+            .find(|x| x.prices == "alt-1")
+            .unwrap();
+        assert!(row.comparable && row.unpriced.is_empty());
+        close(row.amount.eur, 9.9);
+        close(row.delta_vs_baseline_eur, -4.95);
+
+        // Both books with a rate: EUR as before, each at its own rate.
+        let other = usd("b", vec![entry("m", [2.0, 10.0, 0.2, 2.5, 4.0])], Some(0.8));
+        let r = run(vec![request("m", false, t)], &base, &[other], &[], 1.0, &[]);
+        assert_eq!(r.assumptions.amount_currency, "EUR");
+        close(
+            r.provider_model.baseline.as_ref().unwrap().amount.eur,
+            7.425,
+        );
+        let row = r.provider_model.rows.iter().find(|x| x.prices == "alt-1");
+        close(row.unwrap().amount.eur, 7.92);
+
+        // Different currencies, one without a rate: not comparable, as before.
+        let eur = book("c", vec![entry("m", A)]);
+        let other = usd("b", vec![entry("m", A)], None);
+        let r = run(vec![request("m", false, t)], &eur, &[other], &[], 1.0, &[]);
+        assert_eq!(r.assumptions.amount_currency, "EUR");
+        let row = r.provider_model.rows.iter().find(|x| x.prices == "alt-1");
+        let row = row.unwrap();
+        assert!(!row.comparable && row.amount.eur.is_none());
+        assert!(
+            row.not_comparable_reason
+                .as_deref()
+                .unwrap()
+                .contains("no exchange rate from USD to EUR")
+        );
     }
 
     #[test]

@@ -7,6 +7,22 @@ behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** cost per task (experimental): `--task-start`, `--task-end`, `--task-add`, `--task-list` and `--task-delete` mark tasks as windows in a project; `--tasks` shows the requests, tokens and cost inside each window, names parallel sessions of other projects and compares named variants by medians once each has 5 tasks. Details: [Tasks](https://casoon.github.io/agentmeter/docs/reference/tasks/).
+- **CLI:** `--explain` shows the cost reports (`--economics`, `--scenario`, `--actuals`) in text with their assumptions, caveats and evidence blocks; without it the text keeps the figures, their kinds, the price snapshot, the quota note and what cannot be determined. Details: [Economics](https://casoon.github.io/agentmeter/docs/reference/economics/#short-text-and---explain).
+
+### Changed
+
+- **CLI:** the data-quality block is shorter: unknown entry types as counts with the three most frequent, the log's speed and region labels only when one is not the default, the cost-state line without its per-model list, and no cache-miss reasons; the JSON keeps all of it.
+- **CLI:** the summary shows months instead of days when the period has more than 31 days with data; `--since 31d` lists them by day.
+- **CLI:** the cost-state check of `--economics` lists five outliers in text, ten with `--explain`.
+
+### Fixed
+
+- **CLI:** `--scenario` compares books that list prices in the same currency, one of them without an exchange rate, in that currency instead of marking every row not comparable. Details: [Scenarios](https://casoon.github.io/agentmeter/docs/reference/scenarios/#books-in-one-currency-without-a-rate).
+- **Codex:** rate-limit windows logged one minute short of a whole hour (299 minutes, 10079 minutes) count as that window and are merged with it, in the text and the JSON. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

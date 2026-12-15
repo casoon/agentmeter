@@ -22,7 +22,7 @@ pub struct Setup {
     pub month: (i64, i64),
 }
 
-fn config_places() -> Vec<PathBuf> {
+pub fn config_places() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let mut places = vec![PathBuf::from("agentmeter.toml")];
     if let Some(d) = var("XDG_CONFIG_HOME") {

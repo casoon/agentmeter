@@ -1189,6 +1189,17 @@ fn task_id(text: &str) -> Option<&str> {
     .then_some(id)
 }
 
+/// The project name Claude Code's logs give a working directory: the directory name it stores
+/// the logs under (every character that is not an ASCII letter or digit becomes `-`), read as
+/// the log reader reads that name.
+pub fn project_for_dir(dir: &str) -> String {
+    let encoded: String = dir
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    project_name(&encoded)
+}
+
 /// Display name of a project directory such as `-Users-me-GitHub-demo-app`. The encoded path is
 /// ambiguous where the name itself holds a hyphen, so this stays simple: a worktree directory
 /// (`<project>--claude-worktrees-<name>`) folds into its parent project, then everything up to

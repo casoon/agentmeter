@@ -36,7 +36,7 @@ export const probeExcerpt = excerpt(probe, /^ℹ baseline-load /, /^\s+measured\
 export const summary = summaryAnsi;
 // --economics on the synthetic sample logs with made-up prices (examples/demo-prices.json).
 export const costExcerpt = excerpt(economics, /^\s+Cost components/, /^\s+Plan history/);
-export const whatIfExcerpt = excerpt(economics, /^\s+Cache what-if/, /^\s+- Every request/);
+export const whatIfExcerpt = excerpt(economics, /^\s+Cache what-if/, /^\s+Model switches/);
 
 export const stats = { sources: '2', rules: '14', reports: '5', requests: '0' };
 
