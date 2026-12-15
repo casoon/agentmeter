@@ -3868,6 +3868,36 @@ fn scenario_rows_match_the_hand_calculation() {
 }
 
 #[test]
+fn scenario_books_in_one_currency_compare_in_it_when_one_has_no_rate() {
+    let s = scn("scn-currency");
+    // C lists A's USD prices without an exchange rate.
+    let c = import_json(
+        &s.store,
+        &fixtures().join("scenario/prices-c.json"),
+        &["--format", "agentmeter"],
+    )["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = s.run(&["--scenario-prices", &c, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let e = &v["sources"][0]["scenario"];
+    assert_eq!(e["assumptions"]["amount_currency"], "USD");
+    let all = &e["provider_model"];
+    // 0.922 USD as run, not converted with A's rate.
+    close(&all["baseline"]["eur"], 0.922);
+    let at_c = row(all, "", "alt-1");
+    assert_eq!(at_c["comparable"], true);
+    close(&at_c["eur"], 0.922);
+    close(&at_c["delta_vs_baseline_eur"], 0.0);
+    let text = String::from_utf8(s.run(&["--scenario-prices", &c]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Every amount is in USD"), "{flat}");
+    assert!(flat.contains("$0.9220 [reconstructed]"), "{flat}");
+    assert!(!flat.contains("not comparable"), "{flat}");
+}
+
+#[test]
 fn scenario_without_a_price_is_not_comparable_and_never_zero() {
     let s = scn("scn-unpriced");
     let e = s.json(&["--scenario-model", "m-local"]);

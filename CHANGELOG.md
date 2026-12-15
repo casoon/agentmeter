@@ -9,6 +9,7 @@ behaviour.
 
 ### Fixed
 
+- **CLI:** `--scenario` compares books that list prices in the same currency, one of them without an exchange rate, in that currency instead of marking every row not comparable. Details: [Scenarios](https://casoon.github.io/agentmeter/docs/reference/scenarios/#books-in-one-currency-without-a-rate).
 - **Codex:** rate-limit windows logged one minute short of a whole hour (299 minutes, 10079 minutes) count as that window and are merged with it, in the text and the JSON. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
 
 ## [0.6.0] - 2026-12-15

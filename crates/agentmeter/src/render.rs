@@ -337,10 +337,26 @@ fn eur(value: f64) -> String {
 /// An amount as text: `at least` for a lower bound, `unknown` without a figure, and always what
 /// kind it is.
 fn amount_text(a: &agentmeter_core::economics::Amount) -> String {
+    amount_in(a, "EUR")
+}
+
+/// A value in `currency`: euros and dollars with their sign, others with the code after it.
+fn money_in(value: f64, currency: &str) -> String {
+    let text = eur(value);
+    match currency {
+        "EUR" => text,
+        "USD" => text.replacen('€', "$", 1),
+        other => format!("{} {other}", text.trim_start_matches('€')),
+    }
+}
+
+/// [`amount_text`] for an amount in `currency` (a scenario whose books share a currency without
+/// a rate to EUR).
+fn amount_in(a: &agentmeter_core::economics::Amount, currency: &str) -> String {
     let kind = a.kind.replace('_', " ");
     match (a.eur, a.completeness) {
-        (Some(v), "lower_bound") => format!("at least {} [{kind}]", eur(v)),
-        (Some(v), _) => format!("{} [{kind}]", eur(v)),
+        (Some(v), "lower_bound") => format!("at least {} [{kind}]", money_in(v, currency)),
+        (Some(v), _) => format!("{} [{kind}]", money_in(v, currency)),
         (None, _) => format!("unknown [{kind}]"),
     }
 }
@@ -585,6 +601,7 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
     out += &row("month", &format!("{} (UTC) · {state}", r.month));
     out += &row("note", r.notice);
     let a = &r.assumptions;
+    let unit = a.amount_currency.as_str();
     out += &format!("\n{}\n", style.bold("  Assumptions"));
     for p in &a.prices {
         out += &row(
@@ -630,7 +647,7 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             "as run",
             &format!(
                 "{} · {} requests · {} tokens · at the prices of baseline",
-                amount_text(&base.amount),
+                amount_in(&base.amount, unit),
                 count(base.requests),
                 tokens(base.tokens.total())
             ),
@@ -643,7 +660,13 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             (Some(d), Some(b)) if b > 0.0 => format!(" ({:+.1}%)", d / b * 100.0 + 0.0),
             _ => String::new(),
         };
-        let signed = |d: f64| format!("{}{}", if d >= 0.0 { "+" } else { "-" }, eur(d.abs()));
+        let signed = |d: f64| {
+            format!(
+                "{}{}",
+                if d >= 0.0 { "+" } else { "-" },
+                money_in(d.abs(), unit)
+            )
+        };
         for r in &s.rows {
             let Row {
                 label,
@@ -667,17 +690,17 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             };
             *out += &row(
                 "scenario",
-                &format!("{label} · {}{compared}", amount_text(amount)),
+                &format!("{label} · {}{compared}", amount_in(amount, unit)),
             );
             for h in &r.by_hit_rate {
                 let at = match (h.delta_vs_baseline_eur, h.amount.eur) {
                     (Some(d), _) => format!(
                         "{} · {} against the baseline{}",
-                        amount_text(&h.amount),
+                        amount_in(&h.amount, unit),
                         signed(d),
                         difference(Some(d))
                     ),
-                    _ => amount_text(&h.amount),
+                    _ => amount_in(&h.amount, unit),
                 };
                 *out += &row("", &format!("  at {}% cache reads: {at}", h.hit_rate_pct));
             }

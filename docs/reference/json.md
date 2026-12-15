@@ -1663,8 +1663,9 @@ Only with `--scenario`; see [Scenarios](../scenarios/). A price scenario is not 
 
 ### `sources[].scenario.assumptions`
 
+- `amount_currency` — the currency of every amount of the scenario, the fields named `eur` and `delta_vs_baseline_eur` included: `EUR`, or the price currency all books share (e.g. `USD`) when one of them has no exchange rate to EUR. Then nothing is converted and no book's rate is used for another.
 - `cache` — how the cache is treated: as observed, with the hit rates of `--cache-hit` as extra columns.
-- `currency` — how every amount gets to EUR: the rate stored in its own book.
+- `currency` — how every amount gets to EUR: the rate stored in its own book; or, when `amount_currency` is not `EUR`, that the amounts stay in the shared price currency.
 - `items` — all assumptions as sentences; never empty.
 - `prices` — the price books of the run (the baseline and each `--scenario-prices`).
 - `speed_and_region` — what happens to the logged `speed` and region of a request priced as another model.
