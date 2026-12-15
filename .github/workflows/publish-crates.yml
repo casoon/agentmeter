@@ -1,0 +1,58 @@
+name: Publish crates
+
+# Publishes the workspace crates to crates.io via Trusted Publishing: the job exchanges a
+# GitHub OIDC token for a short-lived crates.io token, so no registry token is stored. It
+# runs in the `crates-io` environment, whose required reviewer has to approve it — approve
+# once the GitHub Release from release.yml is out, because a publish cannot be undone.
+#
+# Binaries, installer and the GitHub Release come from release.yml, which dist generates;
+# this job is kept apart so that file stays untouched.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish to crates.io
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check tag matches crate version
+        run: |
+          crate_version="$(cargo metadata --format-version 1 --no-deps \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "agentmeter"))')"
+          if [ "v$crate_version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $crate_version" >&2
+            exit 1
+          fi
+
+      # A re-run after a partial publish skips what is already there.
+      - name: Already published?
+        id: published
+        run: |
+          status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -A 'agentmeter release workflow (github.com/casoon/agentmeter)' \
+            "https://crates.io/api/v1/crates/agentmeter/${GITHUB_REF_NAME#v}")"
+          echo "crates.io answered $status for agentmeter ${GITHUB_REF_NAME#v}"
+          echo "skip=$([ "$status" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        if: steps.published.outputs.skip != 'true'
+        id: auth
+
+      - name: Publish crates
+        if: steps.published.outputs.skip != 'true'
+        run: cargo publish --workspace --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

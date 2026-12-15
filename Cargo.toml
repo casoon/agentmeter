@@ -8,7 +8,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -23,11 +23,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 runemark = { version = "0.10", features = ["progress", "select"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
-agentmeter-core = { version = "0.7.0", path = "crates/agentmeter-core" }
-agentmeter-codex = { version = "0.7.0", path = "crates/agentmeter-codex" }
-agentmeter-claude = { version = "0.7.0", path = "crates/agentmeter-claude" }
+agentmeter-core = { version = "0.7.1", path = "crates/agentmeter-core" }
+agentmeter-codex = { version = "0.7.1", path = "crates/agentmeter-codex" }
+agentmeter-claude = { version = "0.7.1", path = "crates/agentmeter-claude" }
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile dist builds release binaries with (dist-workspace.toml)
+[profile.dist]
+inherits = "release"

@@ -15,20 +15,32 @@ usage, each with the evidence behind it, how sure it is and one concrete thing t
 
 ## Install
 
+Install a prebuilt binary on macOS or Linux (arm64 and x86_64):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/agentmeter/releases/latest/download/agentmeter-installer.sh | sh
+```
+
+The installer checks the SHA-256 checksum and puts `agentmeter` into `~/.local/bin` (or
+`$XDG_BIN_HOME`), adding that directory to `PATH` if it is missing. Set
+`AGENTMETER_UNMANAGED_INSTALL=<dir>` to install into another directory without touching `PATH`.
+To pin a release, replace `latest/download` with `download/vX.Y.Z`. The Linux binaries are
+static musl builds, so the distribution does not matter. There is no Windows build yet: the log
+readers find `~/.claude` and `~/.codex` through `HOME`, which Windows does not set.
+
+From crates.io instead, which builds it here (Rust 1.88 or newer):
+
 ```sh
 cargo install agentmeter
 ```
-
-Needs Rust 1.88 or newer. Prebuilt binaries for macOS (Apple silicon, Intel) and Linux (x86_64,
-arm64, static) are on the [releases page](https://github.com/casoon/agentmeter/releases).
 
 Official binaries come only from the GitHub releases of `casoon/agentmeter`, built there by the
 release workflow, never on a developer machine. To verify a download by hand, check the hash and
 the signed build provenance:
 
 ```sh
-shasum -a 256 -c agentmeter-<version>-<target>.tar.gz.sha256
-gh attestation verify agentmeter-<version>-<target>.tar.gz --repo casoon/agentmeter
+shasum -a 256 -c agentmeter-<target>.tar.gz.sha256
+gh attestation verify agentmeter-<target>.tar.gz --repo casoon/agentmeter
 ```
 
 The binaries are built with `cargo auditable`, so `cargo audit bin agentmeter` can check a

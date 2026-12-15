@@ -44,4 +44,11 @@ export const variantExcerpt = excerpt(tasks, /^\s+Variants$/, /^\s+Not determina
 
 export const stats = { sources: '2', rules: '14', reports: '5', requests: '0' };
 
-export const install = [{ label: 'cargo', command: 'cargo install agentmeter' }];
+export const install = [
+  {
+    label: 'macOS / Linux',
+    command:
+      "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/casoon/agentmeter/releases/latest/download/agentmeter-installer.sh | sh",
+  },
+  { label: 'cargo', command: 'cargo install agentmeter' },
+];

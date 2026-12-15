@@ -7,6 +7,12 @@ behaviour.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
+### Changed
+
+- **Install:** each release ships an installer for macOS and Linux, `agentmeter-installer.sh`, which checks the SHA-256 and installs into `~/.local/bin`. Release archives are named `agentmeter-<target>.tar.gz` without the version, and the combined checksum file is `sha256.sum`. Details: [README](https://github.com/casoon/agentmeter#install).
+
 ## [0.7.0] - 2026-12-15
 
 ### Added
