@@ -48,6 +48,7 @@ list under it names every field of that object. The tests compare these lists wi
 - `economics` — only with `--economics`: cost per token class, plan history and list-price equivalent, break-even with range, cache what-if, model-switch cost and the reconciliation with the tool's own cost estimate (below).
 - `scenario` — only with `--scenario`: price scenarios on the month's historical tokens, not evidence of performance (below).
 - `ai_report` — only with `--ai-report`: the compact diagnosis report for an AI reader (below).
+- `tasks` — only with `--tasks`: per marked task the requests of its project inside its window, and the comparison of variants (below). Experimental.
 
 ### `sources[].data_quality`
 
@@ -1997,3 +1998,156 @@ Each of the four is an object with the fields below, shown for `usage`.
 - `completeness` — `exact`, `lower_bound` or `unknown`.
 - `eur` — the amount in EUR, or `null`.
 - `kind` — `declared`.
+
+### Tasks
+
+Only with `--tasks`; see [Tasks](../tasks/). A task is a window you set; its figures are the requests of its project inside it, never a measure of the work, and outcome and rating are self-reported. Amounts carry `eur`, `kind` (`reconstructed`) and `completeness`; a missing price makes a cost a lower bound or `null`, never 0. The task file and the output of `--task-start`, `--task-end`, `--task-add`, `--task-list` and `--task-delete` are described on that page.
+
+### `sources[].tasks`
+
+- `attribution` — how requests are assigned to a task: by project and window.
+- `comparison` — closed tasks with a variant, grouped and compared.
+- `not_determinable` — what the data cannot say: task boundaries, quality of the result, outcome and rating.
+- `notice` — says what the figures are and are not.
+- `open` — tasks without an end: listed, not costed.
+- `prices` — the price book of the costs, or `null` without one (then tokens only and every `cost` is `null`).
+- `tasks` — the closed tasks whose start lies in the period, by start.
+
+### `sources[].tasks.prices`
+
+- `currency` — currency of the book; amounts are in EUR at its exchange rate.
+- `retrieved_at` — the day the book was read from its source.
+- `snapshot_id` — the snapshot, or `null` for the table of `agentmeter.toml`.
+- `source` — where the prices come from.
+
+### `sources[].tasks.tasks[]`
+
+- `cost` — the requests priced one by one, kind `reconstructed`; `null` without a price book.
+- `duration_ms` — length of the window.
+- `from` — start of the window (UTC).
+- `id` — the task's id in the task file.
+- `label` — your label.
+- `main_requests` — requests of the main sessions.
+- `models` — the models of the requests, with their count.
+- `outcome` — `done`, `failed`, `abandoned` or `unknown`, as you stated it.
+- `parallel` — sessions of other projects with requests in the window: named, not counted.
+- `project` — the project whose requests count.
+- `rating` — 1 to 5 as you gave it, or `null`.
+- `requests` — requests of the project at or after `from` and before `to`.
+- `self_reported` — always `true`: outcome and rating are your statement.
+- `sessions` — sessions of the project with requests in the window.
+- `sub_requests` — requests of sub-agents.
+- `to` — end of the window (UTC), not included.
+- `tokens` — the tokens of those requests by class.
+- `total_tokens` — all of them together.
+- `unpriced` — requests the book has no complete price for; any entry makes `cost` a lower bound.
+- `variant` — the variant name, or `null`.
+
+### `sources[].tasks.tasks[].tokens`
+
+- `cache_read` — cache reads.
+- `cache_write_1h` — cache writes with a one-hour lifetime.
+- `cache_write_5m` — cache writes with a five-minute lifetime.
+- `fresh` — input neither read from nor written to the cache.
+- `output` — output tokens, thinking included.
+- `requests` — the requests counted.
+
+### `sources[].tasks.tasks[].models[]`
+
+- `model` — the model name as logged (`unknown` without one).
+- `requests` — its requests in the window.
+
+### `sources[].tasks.tasks[].cost`
+
+- `completeness` — `exact`, `lower_bound` or `unknown`.
+- `eur` — the amount in EUR, or `null` when nothing could be priced.
+- `kind` — `reconstructed`.
+
+### `sources[].tasks.tasks[].unpriced[]`
+
+- `model` — the model.
+- `reason` — `no price`, `no price valid on that day`, `no exchange rate to EUR`, or the rates the entry lacks.
+- `requests` — requests concerned.
+
+### `sources[].tasks.tasks[].sessions[]`
+
+- `continued_after` — the session has requests at or after the end, which do not count.
+- `requests` — its requests in the window.
+- `session` — the session id.
+- `started_before` — the session has requests before the start, which do not count.
+- `sub_requests` — of these, requests of sub-agents.
+
+### `sources[].tasks.tasks[].parallel[]`
+
+- `project` — the other project.
+- `requests` — its requests in the window.
+- `session` — the session id.
+
+### `sources[].tasks.open[]`
+
+- `from` — when it started (UTC).
+- `id` — the task's id.
+- `label` — your label.
+- `project` — its project.
+- `variant` — the variant name, or `null`.
+
+### `sources[].tasks.comparison`
+
+- `comparable` — `true` when at least two groups have `min_n` tasks each.
+- `confounders` — differences between the groups other than the variant that the data shows: projects, models, months.
+- `differences` — only when `comparable`: the observed differences of medians against the first group.
+- `groups` — one per variant, by name.
+- `hypothesis` — what a comparison tests (`statement`, `test`, `falsified_if`); with too few tasks it says what is not tested yet.
+- `min_n` — tasks a group needs, `5`.
+- `statement` — the result in words; `too few tasks to compare (n < 5)` below `min_n`. Never a significance claim or a ranking.
+- `without_variant` — closed tasks without a variant, not grouped.
+
+### `sources[].tasks.comparison.groups[]`
+
+- `cost_eur` — median and range of the cost in EUR (fields as `total_tokens`), or `null` unless every task of the group has a complete price.
+- `cost_kind` — `reconstructed`.
+- `duration_ms` — median and range of the window length (fields as `total_tokens`).
+- `models` — the models the group's tasks ran on.
+- `months` — the months (`YYYY-MM`) the tasks started in.
+- `n` — closed tasks of the variant.
+- `outcome_pct` — the outcomes in percent of `n` (fields as `outcomes`).
+- `outcomes` — the outcomes by count.
+- `projects` — the projects of the tasks.
+- `rated` — tasks with a rating.
+- `rating_median` — median rating, or `null` when none is rated.
+- `requests` — median and range of the requests (fields as `total_tokens`).
+- `total_tokens` — median and range of the tokens.
+- `variant` — the variant name.
+
+### `sources[].tasks.comparison.groups[].outcomes`
+
+- `abandoned` — tasks closed as abandoned.
+- `done` — tasks closed as done.
+- `failed` — tasks closed as failed.
+- `unknown` — tasks closed without an outcome.
+
+### `sources[].tasks.comparison.groups[].total_tokens`
+
+- `max` — largest value.
+- `median` — median (the mean of the middle two for an even `n`).
+- `min` — smallest value.
+
+### `sources[].tasks.comparison.differences[]`
+
+- `difference` — `median` minus `reference_median`.
+- `median` — the median of `variant`.
+- `metric` — `cost_eur`, `total_tokens`, `duration_ms`, `requests` or `rating`; a metric that a group has no value for is left out.
+- `reference` — the first group's variant.
+- `reference_median` — its median.
+- `variant` — the variant compared with it.
+
+### `sources[].tasks.comparison.hypothesis`
+
+- `falsified_if` — what would show it wrong.
+- `statement` — the hypothesis.
+- `test` — how to test it.
+
+### `sources[].tasks.not_determinable[]`
+
+- `reason` — why.
+- `topic` — what cannot be determined.

@@ -120,6 +120,7 @@ pub struct Report<'a> {
     pub economics: Option<&'a agentmeter_core::economics::EconomicsReport>,
     pub scenario: Option<&'a agentmeter_core::scenario::ScenarioReport>,
     pub ai_report: Option<&'a agentmeter_core::ai_report::AiReport>,
+    pub tasks: Option<&'a agentmeter_core::tasks::TasksReport>,
 }
 
 /// Widest the text gets, also in a wider terminal or a pipe; bars are at most [`BAR`] cells.
@@ -250,6 +251,9 @@ pub fn text(report: &Report, style: Style) -> String {
     }
     if let Some(s) = report.scenario {
         out += &scenario_text(s, style);
+    }
+    if let Some(t) = report.tasks {
+        out += &tasks_text(t, style);
     }
     if let Some(c) = report.compare {
         out += &compare_text(c, style);
@@ -3956,6 +3960,9 @@ fn json_source(report: &Report) -> Value {
     if let Some(v) = report.ai_report {
         put("ai_report", json!(v));
     }
+    if let Some(v) = report.tasks {
+        put("tasks", json!(v));
+    }
     if let Some(v) = report.findings {
         put("verdict", json!(v.verdict));
         put("findings", json!(v.findings));
@@ -3998,6 +4005,315 @@ pub fn capture_comparison_text(
                 8,
             );
         }
+    }
+    out
+}
+
+/// `--task-list`: one line per task in the task file.
+pub fn task_list_text(file: &str, tasks: &[agentmeter_core::tasks::Task], style: Style) -> String {
+    use agentmeter_core::time::format_iso;
+    let mut out = heading(style, "TASKS (experimental)");
+    out += &wrap(style, file, "  stored in  ", "             ", 13);
+    if tasks.is_empty() {
+        out += "  none\n";
+    }
+    for t in tasks {
+        let variant = t
+            .variant
+            .as_ref()
+            .map_or(String::new(), |v| format!(" · variant {v}"));
+        let window = match t.end_ms {
+            Some(end) => format!("{} to {}", format_iso(t.start_ms), format_iso(end)),
+            None => format!("{} · open", format_iso(t.start_ms)),
+        };
+        let outcome = t
+            .outcome
+            .as_ref()
+            .map_or(String::new(), |o| format!(" · {o}"));
+        let rating = t.rating.map_or(String::new(), |r| format!(" · rating {r}"));
+        out += &wrap(
+            style,
+            &format!(
+                "{} `{}` · {}{variant} · {window}{outcome}{rating}",
+                t.id, t.label, t.project
+            ),
+            "  ",
+            "    ",
+            2,
+        );
+    }
+    out
+}
+
+/// A session id short enough for a line.
+fn short_session(id: &str) -> &str {
+    id.get(..8).unwrap_or(id)
+}
+
+/// `--tasks`: per closed task its window, figures and the sessions around it; open tasks; the
+/// variants side by side.
+fn tasks_text(r: &agentmeter_core::tasks::TasksReport, style: Style) -> String {
+    use agentmeter_core::tasks::Spread;
+    let mut out = heading(
+        style,
+        "TASKS (experimental: windows you set; outcome and rating self-reported)",
+    );
+    let row =
+        |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
+    out += &row("note", r.notice);
+    out += &row("attribution", r.attribution);
+    out += &row(
+        "prices",
+        &match &r.prices {
+            Some(p) => format!(
+                "{} as of {} · {}{} · {}",
+                p.snapshot_id
+                    .as_ref()
+                    .map_or("table of agentmeter.toml".to_owned(), |id| format!(
+                        "snapshot {id}"
+                    )),
+                p.retrieved_at,
+                p.currency,
+                if p.currency == "EUR" {
+                    ""
+                } else {
+                    ", amounts in EUR at its exchange rate"
+                },
+                p.source
+            ),
+            None => "none: tokens only, no cost (give --prices or a price table)".to_owned(),
+        },
+    );
+    if r.tasks.is_empty() && r.open.is_empty() {
+        out += &row("tasks", "none marked in this period");
+    }
+    for t in &r.tasks {
+        let variant = t
+            .variant
+            .as_ref()
+            .map_or(String::new(), |v| format!(" · variant {v}"));
+        out += &format!(
+            "\n{}\n",
+            style.bold(&format!("  {} {}{variant} · {}", t.id, t.label, t.project))
+        );
+        out += &row(
+            "window",
+            &format!("{} to {} ({})", t.from, t.to, duration(t.duration_ms)),
+        );
+        out += &row(
+            "requests",
+            &format!(
+                "{} ({} main, {} sub-agent) in {} session(s)",
+                count(t.requests),
+                count(t.main_requests),
+                count(t.sub_requests),
+                t.sessions.len()
+            ),
+        );
+        let k = &t.tokens;
+        out += &row(
+            "tokens",
+            &format!(
+                "{} · fresh {} · cache read {} · cache write 5m {} · 1h {} · output {}",
+                tokens(t.total_tokens),
+                tokens(k.fresh),
+                tokens(k.cache_read),
+                tokens(k.cache_write_5m),
+                tokens(k.cache_write_1h),
+                tokens(k.output)
+            ),
+        );
+        if !t.models.is_empty() {
+            let models: Vec<String> = t
+                .models
+                .iter()
+                .map(|m| format!("{} ({})", m.model, count(m.requests)))
+                .collect();
+            out += &row("models", &models.join(", "));
+        }
+        out += &row(
+            "cost",
+            &match &t.cost {
+                _ if t.requests == 0 => "none: no request of the project in the window".to_owned(),
+                Some(a) => amount_text(a),
+                None => "no price (tokens only)".to_owned(),
+            },
+        );
+        for u in &t.unpriced {
+            out += &row(
+                "",
+                &format!(
+                    "  {}: {} request(s), {}",
+                    u.model,
+                    count(u.requests),
+                    u.reason
+                ),
+            );
+        }
+        let rating = t
+            .rating
+            .map_or("no rating".to_owned(), |r| format!("rating {r}"));
+        out += &row(
+            "outcome",
+            &format!("{} · {rating} (self-reported)", t.outcome),
+        );
+        let partial: Vec<String> = t
+            .sessions
+            .iter()
+            .filter(|s| s.started_before || s.continued_after)
+            .map(|s| {
+                let side = match (s.started_before, s.continued_after) {
+                    (true, true) => "before and after",
+                    (true, false) => "before",
+                    _ => "after",
+                };
+                format!("{} (also {side})", short_session(&s.session))
+            })
+            .collect();
+        if !partial.is_empty() {
+            out += &row(
+                "partly counted",
+                &format!(
+                    "{} session(s) with requests outside the window: {}",
+                    partial.len(),
+                    partial.join(", ")
+                ),
+            );
+        }
+        if !t.parallel.is_empty() {
+            let mut projects: Vec<(String, usize, u64)> = Vec::new();
+            for p in &t.parallel {
+                match projects.iter_mut().find(|(name, _, _)| *name == p.project) {
+                    Some(e) => {
+                        e.1 += 1;
+                        e.2 += p.requests;
+                    }
+                    None => projects.push((p.project.clone(), 1, p.requests)),
+                }
+            }
+            let named: Vec<String> = if style.explain {
+                t.parallel
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} {} ({} requests)",
+                            p.project,
+                            short_session(&p.session),
+                            count(p.requests)
+                        )
+                    })
+                    .collect()
+            } else {
+                projects
+                    .iter()
+                    .map(|(p, n, req)| format!("{p} ({n} session(s), {} requests)", count(*req)))
+                    .collect()
+            };
+            out += &row("parallel", &format!("not counted: {}", named.join(", ")));
+        }
+    }
+    if !r.open.is_empty() {
+        out += &format!("\n{}\n", style.bold("  Open (not costed until ended)"));
+        for o in &r.open {
+            let variant = o
+                .variant
+                .as_ref()
+                .map_or(String::new(), |v| format!(" · variant {v}"));
+            out += &row(
+                &o.id,
+                &format!("{}{variant} · {} · since {}", o.label, o.project, o.from),
+            );
+        }
+    }
+    let c = &r.comparison;
+    out += &format!("\n{}\n", style.bold("  Variants"));
+    let range = |s: &Spread, f: &dyn Fn(f64) -> String| {
+        format!("median {} ({} to {})", f(s.median), f(s.min), f(s.max))
+    };
+    for g in &c.groups {
+        let cost = g.cost_eur.as_ref().map_or_else(
+            || {
+                if r.prices.is_some() {
+                    "cost not complete".to_owned()
+                } else {
+                    "no price".to_owned()
+                }
+            },
+            |s| format!("cost {}", range(s, &eur)),
+        );
+        let o = &g.outcome_pct;
+        let rating = g.rating_median.map_or("no rating".to_owned(), |m| {
+            format!("rating median {m} ({} rated)", g.rated)
+        });
+        out += &row(
+            &g.variant,
+            &format!(
+                "n = {} · {cost} · tokens {} · duration median {} · requests median {} · \
+                 done {}%, failed {}%, abandoned {}%, unknown {}% · {rating}",
+                g.n,
+                range(&g.total_tokens, &|v| tokens(v.round() as u64)),
+                duration(g.duration_ms.median.round() as i64),
+                g.requests.median,
+                o.done,
+                o.failed,
+                o.abandoned,
+                o.unknown
+            ),
+        );
+    }
+    if c.without_variant > 0 {
+        out += &row(
+            "no variant",
+            &format!("{} closed task(s), not grouped", c.without_variant),
+        );
+    }
+    out += &row("statement", &c.statement);
+    for d in &c.differences {
+        let show = |v: f64| match d.metric {
+            "cost_eur" => eur(v.abs()),
+            "total_tokens" => tokens(v.abs().round() as u64),
+            "duration_ms" => duration(v.abs().round() as i64),
+            _ => format!("{}", (v.abs() * 100.0).round() / 100.0),
+        };
+        let sign = if d.difference < 0.0 { "-" } else { "+" };
+        out += &row(
+            "difference",
+            &format!(
+                "{} median: {} {} against {} {} ({sign}{})",
+                match d.metric {
+                    "cost_eur" => "cost",
+                    "total_tokens" => "tokens",
+                    "duration_ms" => "duration",
+                    other => other,
+                },
+                d.variant,
+                show(d.median),
+                d.reference,
+                show(d.reference_median),
+                show(d.difference)
+            ),
+        );
+    }
+    for x in &c.confounders {
+        out += &row("confounder", x);
+    }
+    if style.explain {
+        out += &row("hypothesis", &c.hypothesis.statement);
+        out += &row("test", &c.hypothesis.test);
+        out += &row("refuted if", &c.hypothesis.falsified_if);
+    }
+    out += &format!("\n{}\n", style.bold("  Not determinable"));
+    for n in &r.not_determinable {
+        out += &wrap(
+            style,
+            &n.reason,
+            &format!("    {}: ", n.topic),
+            "      ",
+            6 + n.topic.chars().count() + 2,
+        );
+    }
+    if !style.explain {
+        out += &explain_hint(style);
     }
     out
 }

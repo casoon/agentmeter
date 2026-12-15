@@ -138,6 +138,8 @@ agentmeter --economics         # cost per token class, plan history, break-even 
 agentmeter --scenario --scenario-model <m> --prices <id>  # the month's tokens at other prices, models or hit rates (see below)
 agentmeter --actuals nov.json --prices <id>  # what you paid, from a file, beside the reconstruction (see below)
 agentmeter --economics --explain  # the cost reports with assumptions, hypotheses and how to test them
+agentmeter --task-start "fix parser" --variant a  # mark a task; --task-end closes it (see below)
+agentmeter --tasks --prices <id>  # per marked task its requests and cost; variants compared (see below)
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
 agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
@@ -338,6 +340,23 @@ determinable" where the file does not state them; a missing price is never 0 and
 is never corrected. Files are only read; no network. Other exports (OpenAI costs, invoices as PDF)
 are not read because their schema is not documented well enough; write them into the own format.
 Details: [docs/reference/actuals.md](docs/reference/actuals.md).
+
+## Cost per task: `--task-start`, `--tasks` (experimental)
+
+The logs have no task boundaries, so you mark them: `--task-start "<label>" [--variant <name>]` and
+`--task-end [--outcome done|failed|abandoned] [--rating 1-5]` in the project directory, or
+`--task-add "<label>" --from <time> --to <time>` afterwards. The marks go to `tasks.json` in the
+data directory: id, label, variant, project name, start, end, outcome and rating, nothing else.
+`--tasks` then shows per task the requests of its project inside the window (main and sub-agent),
+tokens by class, models and, with `--prices` or the price table of `agentmeter.toml`, the
+reconstructed cost; without a price, tokens only, never 0. It is an attribution by window: sessions
+of other projects in the same window are named and not counted, sessions that began earlier count
+only with their part inside. Tasks with a variant are grouped (n, medians and ranges, outcomes,
+rating); under 5 tasks per group there is no statement, with more only the differences of the
+medians, a hypothesis to test and the confounders the data shows (projects, models, months), never
+a significance claim or a ranking. Outcome and rating are self-reported; the quality of the result
+is not in the logs, and no lines of code, commits or productivity score are read. Details:
+[docs/reference/tasks.md](docs/reference/tasks.md).
 
 ## Before and after a change: `--changed-on <date>`
 

@@ -28,6 +28,7 @@ pub mod report;
 pub mod scenario;
 pub mod skills;
 pub mod subagents;
+pub mod tasks;
 pub mod time;
 pub mod toolcalls;
 pub mod transitions;

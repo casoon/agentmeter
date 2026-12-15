@@ -9,6 +9,7 @@ behaviour.
 
 ### Added
 
+- **CLI:** cost per task (experimental): `--task-start`, `--task-end`, `--task-add`, `--task-list` and `--task-delete` mark tasks as windows in a project; `--tasks` shows the requests, tokens and cost inside each window, names parallel sessions of other projects and compares named variants by medians once each has 5 tasks. Details: [Tasks](https://casoon.github.io/agentmeter/docs/reference/tasks/).
 - **CLI:** `--explain` shows the cost reports (`--economics`, `--scenario`, `--actuals`) in text with their assumptions, caveats and evidence blocks; without it the text keeps the figures, their kinds, the price snapshot, the quota note and what cannot be determined. Details: [Economics](https://casoon.github.io/agentmeter/docs/reference/economics/#short-text-and---explain).
 
 ### Changed

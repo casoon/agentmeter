@@ -9,6 +9,7 @@ mod cli;
 mod menu;
 mod prices;
 mod render;
+mod tasks;
 
 use agentmeter_core::findings::evaluate_with;
 use agentmeter_core::instructions::{InstructionScan, LoadState};
@@ -97,6 +98,8 @@ pub struct Analysis {
     pub scenario: Option<agentmeter_core::scenario::ScenarioReport>,
     /// What `--ai-report` condensed from the analyses above.
     pub ai_report: Option<agentmeter_core::ai_report::AiReport>,
+    /// What `--tasks` attributed to the marked tasks.
+    pub tasks: Option<agentmeter_core::tasks::TasksReport>,
 }
 
 /// Runs `read` and shows on stderr how far it is once it has taken a second, since large logs
@@ -218,6 +221,7 @@ pub fn analyse(source: &Source, options: &Options, now_ms: i64, probe: Option<Pr
         economics: None,
         scenario: None,
         ai_report: None,
+        tasks: None,
         compare: options.compare.map(|days| {
             let (earlier, later) = agentmeter_core::compare::windows_before(now_ms, days);
             agentmeter_core::compare::compare(dataset, earlier, later)
@@ -382,6 +386,9 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         return code;
     }
     let now_ms = now_ms();
+    if let Some(code) = tasks::store_action(options, now_ms) {
+        return code;
+    }
     if let Some(code) = prices::action(options, now_ms) {
         return code;
     }
@@ -389,6 +396,17 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
         eprintln!("agentmeter: --prices: {e}");
         return ExitCode::from(2);
     }
+    let task_setup = if options.tasks {
+        match tasks::setup(options) {
+            Ok(setup) => Some(setup),
+            Err(e) => {
+                eprintln!("agentmeter: --tasks: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     // The price table is read first: a wrong one should not cost a read of all logs.
     let with_actuals = !options.actuals.is_empty();
     let budget_setup = if options.budget || options.economics || options.scenario || with_actuals {
@@ -487,6 +505,9 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
                 .as_ref()
                 .filter(|_| options.budget)
                 .map(|setup| budget::analyse(s, setup, now_ms));
+            analysis.tasks = task_setup
+                .as_ref()
+                .map(|setup| tasks::analyse(s, setup, since_ms));
             analysis
         })
         .collect();
@@ -629,6 +650,7 @@ pub fn report<'a>(
         economics: a.economics.as_ref(),
         scenario: a.scenario.as_ref(),
         ai_report: a.ai_report.as_ref(),
+        tasks: a.tasks.as_ref(),
     }
 }
 
