@@ -7,6 +7,10 @@ behaviour.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex:** rate-limit windows logged one minute short of a whole hour (299 minutes, 10079 minutes) count as that window and are merged with it, in the text and the JSON. Details: [JSON reference](https://casoon.github.io/agentmeter/docs/reference/json/).
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

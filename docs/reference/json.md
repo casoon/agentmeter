@@ -111,7 +111,7 @@ after the last request are not part of it. `--check data-quality` does not look 
 - `cache_write_1h` — cache writes with the 1-hour lifetime.
 - `output` — output tokens (Codex: including reasoning).
 - `thinking` — the part of the output spent thinking, over the requests whose log records it (Claude Code `thinking_tokens`, Codex `reasoning_output_tokens`); `null` when none does.
-- `rate_limits` — the provider's rate-limit readings in the period (Codex), one entry per limit and window length; empty when the log has none.
+- `rate_limits` — the provider's rate-limit readings in the period (Codex), one entry per limit and window length (normalised, see below); empty when the log has none.
 - `cache_read_pct` — `cache_read` as a share of `input`.
 - `compactions` — compactions in the period.
 - `days` — one entry per UTC day.
@@ -141,7 +141,7 @@ How much of each limit window the provider says is used, as the log reports it (
 Readings that repeat the previous one of their file are kept once.
 
 - `limit` — the limit as the log names it (`codex`, `premium`, ...).
-- `window_minutes` — length of the window (`300` is 5 hours, `10080` is 7 days).
+- `window_minutes` — length of the window (`300` is 5 hours, `10080` is 7 days). The log reports it with a wobble of one minute; a length one minute short of a whole hour counts as that hour (`299` as `300`, `10079` as `10080`), and the readings of both lengths form one entry.
 - `readings` — readings in the period.
 - `windows_seen` — windows the readings fall into, told apart by the reset time the log gives; `null` when no reading has one.
 - `windows_at_90` — of those, windows whose highest reading was 90 % or more; `null` as above. The 90 % mark is uncalibrated.
