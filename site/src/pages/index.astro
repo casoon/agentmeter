@@ -20,7 +20,7 @@ import {
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
 import { url } from '@casoon/pages-theme/url';
-import { costExcerpt, findingExcerpt, install, latestRelease, probeExcerpt, stats, summary, whatIfExcerpt } from '../start-page';
+import { costExcerpt, taskExcerpt, variantExcerpt, findingExcerpt, install, latestRelease, probeExcerpt, stats, summary, whatIfExcerpt } from '../start-page';
 
 const alternates = [
   { lang: 'en' as const, href: url() },
@@ -35,6 +35,9 @@ agentmeter --tool codex --since 7d
 agentmeter --compare 7d         # the last 7 days next to the 7 before
 agentmeter --economics --prices <id>  # the month at list prices, with a price snapshot
 agentmeter --json               # the same data, one entry per source`;
+const taskUsage = `agentmeter --task-start "fix the parser" --variant plan-first
+agentmeter --task-end --outcome done --rating 4
+agentmeter --tasks --prices <id>`;
 ---
 
 <Base lang="en" alternates={alternates}>
@@ -179,6 +182,18 @@ agentmeter --json               # the same data, one entry per source`;
       ]}
     />
     <Terminal title="Cache what-if · same run" dots ansi={whatIfExcerpt} />
+  </Section>
+
+  <Section
+    width="wide"
+    eyebrow="Tasks"
+    title="Cost per task, from windows you mark"
+    lead="The logs have no task boundaries, so you mark them: `--task-start` and `--task-end` around a piece of work, or `--task-add` afterwards. `--tasks` then sums the requests of that project inside the window, with tokens, models and, with a price snapshot, the reconstructed cost. Sessions of other projects in the same window are named, not counted. Named variants are compared by medians once each has five tasks; below that agentmeter says it cannot compare. Outcome and rating are what you state. Experimental."
+    links={[{ label: 'Tasks', href: url('docs/reference/tasks/') }]}
+  >
+    <CodeBlock code={taskUsage} lang="sh" label="Marking tasks" />
+    <Terminal title="agentmeter --tasks · synthetic sample logs, made-up prices, one task" dots ansi={taskExcerpt} />
+    <Terminal title="Variants · same run, three tasks each" dots ansi={variantExcerpt} />
   </Section>
 
   <div id="build-output">

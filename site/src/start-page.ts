@@ -6,6 +6,7 @@ import findings from '../../examples/findings.ansi?raw';
 import probe from '../../examples/probe.ansi?raw';
 import summaryAnsi from '../../examples/summary.ansi?raw';
 import economics from '../../examples/economics.ansi?raw';
+import tasks from '../../examples/tasks.ansi?raw';
 
 // Skip "Unreleased": it has no version to show as "New in v…" yet.
 export const latestRelease = config.changelog
@@ -37,6 +38,9 @@ export const summary = summaryAnsi;
 // --economics on the synthetic sample logs with made-up prices (examples/demo-prices.json).
 export const costExcerpt = excerpt(economics, /^\s+Cost components/, /^\s+Plan history/);
 export const whatIfExcerpt = excerpt(economics, /^\s+Cache what-if/, /^\s+Model switches/);
+// --tasks on the synthetic sample logs: six marked tasks in two variants, made-up prices.
+export const taskExcerpt = excerpt(tasks, /^\s+t1 task 1 /, /^\s+t2 task 2 /);
+export const variantExcerpt = excerpt(tasks, /^\s+Variants$/, /^\s+Not determinable/);
 
 export const stats = { sources: '2', rules: '14', reports: '5', requests: '0' };
 

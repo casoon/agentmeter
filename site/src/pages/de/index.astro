@@ -21,7 +21,7 @@ import {
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
 import { url } from '@casoon/pages-theme/url';
-import { costExcerpt, findingExcerpt, install, latestRelease, probeExcerpt, stats, summary, whatIfExcerpt } from '../../start-page';
+import { costExcerpt, taskExcerpt, variantExcerpt, findingExcerpt, install, latestRelease, probeExcerpt, stats, summary, whatIfExcerpt } from '../../start-page';
 
 const alternates = [
   { lang: 'en' as const, href: url() },
@@ -36,6 +36,9 @@ agentmeter --tool codex --since 7d
 agentmeter --compare 7d         # die letzten 7 Tage neben den 7 davor
 agentmeter --economics --prices <id>  # der Monat zu Listenpreisen, mit einem Preis-Snapshot
 agentmeter --json               # dieselben Daten, ein Eintrag je Quelle`;
+const taskUsage = `agentmeter --task-start "fix the parser" --variant plan-first
+agentmeter --task-end --outcome done --rating 4
+agentmeter --tasks --prices <id>`;
 ---
 
 <Base
@@ -186,6 +189,18 @@ agentmeter --json               # dieselben Daten, ein Eintrag je Quelle`;
       ]}
     />
     <Terminal title="Cache-Szenario · derselbe Lauf" dots ansi={whatIfExcerpt} />
+  </Section>
+
+  <Section
+    width="wide"
+    eyebrow="Aufgaben"
+    title="Kosten je Aufgabe, aus selbst gesetzten Zeitfenstern"
+    lead="Die Logs kennen keine Aufgabengrenzen, deshalb setzt man sie selbst: `--task-start` und `--task-end` um ein Stück Arbeit, oder `--task-add` im Nachhinein. `--tasks` summiert dann die Anfragen dieses Projekts im Fenster, mit Tokens, Modellen und, mit einem Preis-Snapshot, den rekonstruierten Kosten. Sitzungen anderer Projekte im selben Fenster werden genannt, nicht mitgezählt. Benannte Varianten werden über Mediane verglichen, sobald jede fünf Aufgaben hat; darunter sagt agentmeter, dass es nicht vergleichen kann. Ergebnis und Bewertung sind Selbstauskunft. Experimentell."
+    links={[{ label: 'Tasks (englisch)', href: url('docs/reference/tasks/') }]}
+  >
+    <CodeBlock code={taskUsage} lang="sh" label="Aufgaben markieren" />
+    <Terminal title="agentmeter --tasks · synthetische Beispiel-Logs, erfundene Preise, eine Aufgabe" dots ansi={taskExcerpt} />
+    <Terminal title="Varianten · derselbe Lauf, je drei Aufgaben" dots ansi={variantExcerpt} />
   </Section>
 
   <div id="build-output">

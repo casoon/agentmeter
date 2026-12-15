@@ -36,6 +36,13 @@ const examples_ = [
     tags: ['cost', 'cache'],
     description: 'The synthetic sample logs priced with made-up prices (`examples/demo-prices.json`): cost per token class, plan comparison, cache what-if and what cannot be determined. Every amount names its kind.',
   },
+  {
+    slug: 'tasks',
+    title: 'Cost per task with --tasks',
+    file: 'tasks.ansi',
+    tags: ['cost', 'tasks', 'experimental'],
+    description: 'Six tasks marked on the synthetic sample logs in two variants, priced with made-up prices: requests, tokens and cost per window, and a variant comparison that declines below five tasks each.',
+  },
 ];
 
 export const examples: ShowcaseExample[] = examples_.map(({ file, ...meta }) => {
