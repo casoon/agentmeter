@@ -559,7 +559,8 @@ fn run(options: &Options, interactive: bool) -> ExitCode {
     } else {
         let terminal = std::io::stdout().is_terminal();
         let color = terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-        let style = Style::new(color, render::terminal_columns().filter(|_| terminal));
+        let style = Style::new(color, render::terminal_columns().filter(|_| terminal))
+            .explained(options.explain);
         let blocks: Vec<String> = reports.iter().map(|r| render::text(r, style)).collect();
         print!("{}", blocks.join("\n"));
         if let Some(a) = &actuals {

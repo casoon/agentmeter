@@ -10,7 +10,7 @@
   note            Reconstruction: the tokens in the local logs times the prices of your
                   price book. Not a bill, not a quota and not a recommendation; no
                   network was used. Amounts of different kinds are never added.
-  prices          snapshot 9b3513886e2475c5 as of 2026-10-28 (47 days old) · source:
+  prices          snapshot 9b3513886e2475c5 as of 2026-10-28 (48 days old) · source:
                   made-up prices for the synthetic demo model, not a price list
   sha256          9b3513886e2475c5bb1212c2df705a5b56f9da82dd6ffdb95869911650d62f23
   validity        a price names no validity window: it is the price of the day it was
@@ -40,25 +40,7 @@
   range basis     the equivalent value at the observed cache hit rate and at the hit
                   rate levels 70, 90 % (--cache-hit); the low and the high of every
                   figure come from these
-    - Usage and cache behaviour are taken as logged. Under a subscription the main
-      conversation caches for 1 h, with an API key the default is 5 min, so the same
-      work through the API can cost more or less than the equivalent shown.
-    - Prices are those of the price book, per class and request; discounts, batch and
-      priority prices are not modelled.
-    - Each day costs the monthly price of the plan declared for it divided by the days
-      of that calendar month (UTC); billing cycles, refunds and taxes are not modelled.
-      Extras you declared count on their day.
-    - Only days a declared plan holds are compared; days without a plan are in neither
-      side.
-    - The range varies only the cache hit rate; tokenizer, model choice and your
-      behaviour are not varied.
-    - The break-even figures assume every active day looks like the average active day
-      observed.
   quota           Quota not local: what a plan allows (its usage limits) is not stored
-                  in the logs, so nothing here says whether the plan's limits were or
-                  would be reached.
-  observed        No break-even: nothing to compare.
-  interpreted     Quota not local: what a plan allows (its usage limits) is not stored
                   in the logs, so nothing here says whether the plan's limits were or
                   would be reached.
 
@@ -66,50 +48,16 @@
   observed        hit rate 60.7 % of 4.4 M prompt tokens · €11.49 [reconstructed]
   70 % hit        €9.31 [scenario] · -€2.18 against observed
   90 % hit        €4.63 [scenario] · -€6.86 against observed
-    - Every request keeps its prompt size and its output; only the split of the prompt
-      between cache reads and everything else changes.
-    - The tokens that are not read from the cache stay split between fresh input and
-      cache writes (5 min, 1 h) as observed for the same model and day; where none were
-      observed they count as fresh input.
-    - The hit rate applies to every model and day alike.
-    - Prices are those of the price book; a hit rate is not independent of how you work,
-      so a row is a calculation, not a forecast.
-  observed        60.7 % of the prompt tokens were cache reads; reconstructed cost
-                  €11.49.
-  interpreted     Scenario rows (70 % -> €9.31 .. 90 % -> €4.63) show the same prompt
-                  tokens at other hit rates. They are calculations with the assumptions
-                  listed, not predictions.
-  hypothesis      A higher cache hit rate lowers the cost per prompt token by about the
-                  difference between the rows.
-  test            Change one thing that should raise the hit rate (see the cache-rebuild
-                  finding), then compare the cost per million prompt tokens of the
-                  periods with --compare.
-  refuted if      the cost per million prompt tokens does not fall by roughly the shown
-                  difference once the observed hit rate has risen
 
 [1m  Model switches[0m
   switches        0 · 0 with a cache write · 0 with 100,000+ tokens written · 0 tokens
                   in the first writes
   write cost      €0.0000 [reconstructed]
   rebuild-sized   €0.0000 [reconstructed]
-  observed        0 model switches in one log file; 0 of them were followed by a cache
-                  write, 0 by a write of 100000+ tokens. The writes of the first request
-                  after each switch cost €0.0000.
-  interpreted     A switch needs the new model's own cache, so the first request writes
-                  the context again. These are the writes' cost, not the value of the
-                  switch: a switch can be right. Part of such a write is new content
-                  that would have been written anyway, so the figure is an upper reading
-                  of the rebuild.
-  hypothesis      Fewer switches inside one session mean fewer large cache writes.
-  test            Compare the number of rebuild-sized switches and their cost between
-                  two periods with --compare.
-  refuted if      periods with fewer switches show no fewer rebuild-sized cache writes
 
 [1m  Against the tool's own cost estimate[0m
   compared        this source has no cost-state entries; only Claude Code writes the
                   tool's own cost
-  observed        No comparison with the tool's own cost was possible.
-  interpreted     Nothing to confirm or contradict.
 
 [1m  Not determinable[0m
     plan quota: The usage limits of a plan are not stored in the logs; nothing here
@@ -128,3 +76,5 @@
       deleted logs look the same, and the daily file is not read here
     comparison with the tool's own cost: this source has no cost-state entries; only
       Claude Code writes the tool's own cost
+
+[2m  assumptions, hypotheses and how to test them: --explain[0m

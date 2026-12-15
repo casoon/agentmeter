@@ -137,6 +137,7 @@ agentmeter --budget            # the month priced with your own price table: est
 agentmeter --economics         # cost per token class, plan history, break-even range, cache what-if (see below)
 agentmeter --scenario --scenario-model <m> --prices <id>  # the month's tokens at other prices, models or hit rates (see below)
 agentmeter --actuals nov.json --prices <id>  # what you paid, from a file, beside the reconstruction (see below)
+agentmeter --economics --explain  # the cost reports with assumptions, hypotheses and how to test them
 agentmeter --save-daily        # keep token counts per day, so they outlive the deleted logs (see below)
 agentmeter --prices-import models.json --format openrouter  # a downloaded price file into a snapshot (see below)
 agentmeter --budget --prices <id>  # the month priced with that snapshot, which the report names
@@ -307,7 +308,9 @@ cost of the cache writes after model switches, and a per-session check against C
 cost estimate (`cost-state`, shown as "estimated by the tool"). Every amount says whether it is
 reconstructed, a list-price equivalent, declared or a scenario, and how complete it is; a missing
 price is never 0. A subscription's quota is not stored locally, and every break-even output says
-so. No network, no scores, no recommendations. Details: [docs/reference/economics.md](docs/reference/economics.md).
+so. The text shows the figures; `--explain` adds the assumptions and each section's reading
+(observed, interpreted, hypothesis, test), which `--json` always holds. No network, no scores, no
+recommendations. Details: [docs/reference/economics.md](docs/reference/economics.md).
 
 ## Scenarios: `--scenario`
 

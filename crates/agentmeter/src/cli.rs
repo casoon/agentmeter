@@ -197,6 +197,8 @@ pub struct Options {
     pub token_factor: Option<f64>,
     /// Files of paid amounts (invoice or usage exports) to set beside the reconstruction.
     pub actuals: Vec<String>,
+    /// The cost reports in text with their assumptions, caveats and evidence blocks.
+    pub explain: bool,
     /// The month `--budget`, `--economics` and `--scenario` cover (`YYYY-MM`); the current one
     /// when `None`.
     pub month: Option<(i64, i64)>,
@@ -406,6 +408,7 @@ where
                     );
                 }
             },
+            "--explain" => options.explain = true,
             "--save-daily" => options.save_daily = true,
             "--month" => match args.next() {
                 Some(value) => match agentmeter_core::budget::parse_month(&value) {
@@ -665,6 +668,11 @@ where
                 .to_owned(),
         );
     }
+    if options.explain && !(options.budget || options.economics || options.scenario || actuals) {
+        return Invocation::Error(
+            "--explain needs --budget, --economics, --scenario or --actuals".to_owned(),
+        );
+    }
     if !options.cache_hit.is_empty() && !(options.economics || options.scenario) {
         return Invocation::Error("--cache-hit needs --economics or --scenario".to_owned());
     }
@@ -894,6 +902,11 @@ Options:
                          causes as hypotheses; tax, fees and discount are their own items,
                          \"not determinable\" when the file does not state them. Files are
                          only read. No network. --month limits it to one month.
+      --explain          The cost reports in text with every assumption, caveat and evidence
+                         block (observed, interpreted, hypothesis, test, refuted if). Without
+                         it they show their figures with the kind of each amount, the price
+                         snapshot, the quota note and what cannot be determined; --json always
+                         holds everything.
       --month <YYYY-MM>  The month --budget, --economics and --scenario cover (--actuals: limits
                          the months of the files).
       --config <file>    The agentmeter.toml for --budget, --economics and --scenario; else ./agentmeter.toml, else

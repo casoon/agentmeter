@@ -7,10 +7,15 @@ behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **CLI:** `--explain` shows the cost reports (`--economics`, `--scenario`, `--actuals`) in text with their assumptions, caveats and evidence blocks; without it the text keeps the figures, their kinds, the price snapshot, the quota note and what cannot be determined. Details: [Economics](https://casoon.github.io/agentmeter/docs/reference/economics/#short-text-and---explain).
+
 ### Changed
 
 - **CLI:** the data-quality block is shorter: unknown entry types as counts with the three most frequent, the log's speed and region labels only when one is not the default, the cost-state line without its per-model list, and no cache-miss reasons; the JSON keeps all of it.
 - **CLI:** the summary shows months instead of days when the period has more than 31 days with data; `--since 31d` lists them by day.
+- **CLI:** the cost-state check of `--economics` lists five outliers in text, ten with `--explain`.
 
 ### Fixed
 

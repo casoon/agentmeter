@@ -22,6 +22,8 @@ pub struct Style {
     pub color: bool,
     /// Columns the text fills, from [`MIN_WIDTH`] to [`WIDTH`].
     pub width: usize,
+    /// Cost reports with their assumptions, caveats and evidence blocks (`--explain`).
+    pub explain: bool,
 }
 
 impl Style {
@@ -30,7 +32,12 @@ impl Style {
         Style {
             color,
             width: columns.map_or(WIDTH, |c| c.clamp(MIN_WIDTH, WIDTH)),
+            explain: false,
         }
+    }
+    /// The same style, with the cost reports explained or not.
+    pub fn explained(self, explain: bool) -> Style {
+        Style { explain, ..self }
     }
     /// Cells of a bar: [`BAR`] at full width, fewer in a narrower terminal.
     fn bar_width(self) -> usize {
@@ -319,6 +326,17 @@ fn before_after_text(b: &agentmeter_core::before_after::BeforeAfter, style: Styl
     out
 }
 
+/// Outliers of the reconciliation listed in text without `--explain`; the JSON holds them all.
+const OUTLIERS_SHORT: usize = 5;
+
+/// The last line of a cost report shown without `--explain`.
+fn explain_hint(style: Style) -> String {
+    format!(
+        "\n{}\n",
+        style.dim("  assumptions, hypotheses and how to test them: --explain")
+    )
+}
+
 /// US dollars as text, for the cost the tool itself wrote into the log.
 fn usd_text(value: f64) -> String {
     let cents = (value * 100.0).round() as u64;
@@ -534,6 +552,10 @@ pub fn actuals_text(r: &agentmeter_core::actuals::ActualsReport, style: Style) -
             );
         }
         for c in &x.possible_causes {
+            if !style.explain {
+                out += &row("possible cause", &format!("{} (hypothesis)", c.cause));
+                continue;
+            }
             out += &row(
                 "possible cause",
                 &format!("{} (hypothesis): {}", c.cause, c.hypothesis.statement),
@@ -582,6 +604,9 @@ pub fn actuals_text(r: &agentmeter_core::actuals::ActualsReport, style: Style) -
         if let Some(p) = r.plan_context.first() {
             out += &row("meaning", p.meaning);
         }
+    }
+    if !style.explain && r.rows.iter().any(|x| !x.possible_causes.is_empty()) {
+        out += &explain_hint(style);
     }
     out
 }
@@ -632,9 +657,11 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
         );
     }
     out += &row("tokens", &a.tokens);
-    out += &row("token factor", &a.token_factor_note);
-    out += &row("cache", &a.cache);
-    out += &row("speed, region", &a.speed_and_region);
+    if style.explain {
+        out += &row("token factor", &a.token_factor_note);
+        out += &row("cache", &a.cache);
+        out += &row("speed, region", &a.speed_and_region);
+    }
     out += &row("currency", &a.currency);
 
     let section = |out: &mut String, title: &str, s: &Section| {
@@ -707,9 +734,12 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             for n in &r.notes {
                 *out += &row("", &format!("  note: {n}"));
             }
-            if let Some(h) = &r.hypothesis {
+            if let Some(h) = r.hypothesis.as_ref().filter(|_| style.explain) {
                 *out += &row("hypothesis", &h.statement);
             }
+        }
+        if !style.explain {
+            return;
         }
         if let Some(h) = s.rows.iter().find_map(|r| r.hypothesis.as_ref()) {
             *out += &row("test (each)", &h.test);
@@ -735,6 +765,9 @@ fn scenario_text(r: &agentmeter_core::scenario::ScenarioReport, style: Style) ->
             6 + n.topic.chars().count() + 2,
         );
     }
+    if !style.explain {
+        out += &explain_hint(style);
+    }
     out
 }
 
@@ -744,6 +777,9 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
     let row =
         |label: &str, text: &str| wrap(style, text, &format!("  {label:<16}"), &" ".repeat(18), 18);
     let reading = |out: &mut String, r: &Reading| {
+        if !style.explain {
+            return;
+        }
         *out += &row("observed", &r.observation);
         *out += &row("interpreted", &r.interpretation);
         if let Some(h) = &r.hypothesis {
@@ -998,7 +1034,7 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
         out += &row("break-even", b.reason.as_deref().unwrap_or("not available"));
     }
     out += &row("range basis", &b.range_basis);
-    for a in &b.assumptions {
+    for a in b.assumptions.iter().filter(|_| style.explain) {
         out += &wrap(style, a, "    - ", "      ", 6);
     }
     out += &row("quota", b.quota);
@@ -1039,7 +1075,7 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
     } else {
         out += &row("what-if", c.reason.as_deref().unwrap_or("not available"));
     }
-    for a in &c.assumptions {
+    for a in c.assumptions.iter().filter(|_| style.explain) {
         out += &wrap(style, a, "    - ", "      ", 6);
     }
     reading(&mut out, &c.reading);
@@ -1162,7 +1198,12 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
                 ),
             );
         }
-        for o in &c.outliers {
+        let shown = if style.explain {
+            c.outliers.len()
+        } else {
+            OUTLIERS_SHORT
+        };
+        for o in c.outliers.iter().take(shown) {
             out += &row(
                 "outlier",
                 &format!(
@@ -1196,6 +1237,9 @@ fn economics_text(e: &agentmeter_core::economics::EconomicsReport, style: Style)
             "      ",
             6 + n.topic.chars().count() + 2,
         );
+    }
+    if !style.explain {
+        out += &explain_hint(style);
     }
     out
 }

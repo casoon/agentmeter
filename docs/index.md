@@ -50,6 +50,9 @@ Each of these is a flag of its own; without it nothing of it is read or computed
 - `--actuals`: what you paid, from a file you give (your own format or an Anthropic cost report),
   beside the reconstruction of the same models and months; the deviation with possible causes as
   hypotheses, tax and fees as their own items. Read only, no network. See [Paid amounts](reference/actuals/).
+- `--explain`: the cost reports above in text with their assumptions, caveats and the reading of
+  each section (observed, interpreted, hypothesis, test); without it the text shows the figures
+  and their kinds. See [Economics](reference/economics/#short-text-and---explain).
 - `--tool-calls`: repeated reads of the same file area, identical failed calls, very large outputs.
 - `--instructions <dir>`: the instruction files that apply to a directory, with size and load state.
 - `--skills`: installed Claude Code skills that were called, and those that were not observed.

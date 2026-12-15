@@ -3532,17 +3532,22 @@ fn economics_break_even_always_has_a_range_assumptions_and_the_quota_sentence() 
     );
     assert!(reading["hypothesis"]["falsified_if"].is_string());
 
-    // The text always carries the sentence, the assumptions and the range.
+    // The text always carries the sentence and the range; --explain adds the assumptions.
     let text = String::from_utf8(eco.run("economics", &[]).stdout).unwrap();
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
         sentence,
         "range basis",
-        "Each day costs the monthly price",
         "Break-even, subscription against API list prices",
     ] {
         assert!(flat.contains(part), "{part} in the break-even text");
     }
+    // The quota sentence once, not repeated inside an interpretation.
+    assert_eq!(flat.matches(sentence).count(), 1);
+    assert!(!flat.contains("Each day costs the monthly price"));
+    let text = String::from_utf8(eco.run("economics", &["--explain"]).stdout).unwrap();
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Each day costs the monthly price"));
 
     // Without a declared plan there is no break-even, and still the sentence and the
     // assumptions: no figure, but no unqualified silence either.
@@ -3570,6 +3575,52 @@ fn economics_break_even_always_has_a_range_assumptions_and_the_quota_sentence() 
     assert_eq!(b["quota"], sentence);
     assert!(!b["assumptions"].as_array().unwrap().is_empty());
     assert!(b["equivalent"].is_null());
+}
+
+#[test]
+fn economics_text_keeps_the_evidence_block_for_explain() {
+    let eco = eco("eco-explain");
+    let short = String::from_utf8(eco.run("economics", &[]).stdout).unwrap();
+    let long = String::from_utf8(eco.run("economics", &["--explain"]).stdout).unwrap();
+    // `observed` also names the observed hit rate of the cache what-if, a figure.
+    let evidence = ["  interpreted ", "  hypothesis ", "  refuted if "];
+    for label in evidence {
+        assert!(!short.contains(label), "{label} without --explain");
+        assert!(long.contains(label), "{label} with --explain");
+    }
+    let hint = "assumptions, hypotheses and how to test them: --explain";
+    assert!(short.trim_end().ends_with(hint));
+    assert!(!long.contains(hint));
+    // The honesty limits stay in both: the note, the prices, the quota, every kind label and
+    // what cannot be determined.
+    for text in [&short, &long] {
+        for part in [
+            "  note ",
+            "  prices ",
+            "  quota ",
+            "[reconstructed]",
+            "[declared]",
+            "[scenario]",
+            "Not determinable",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+    // The figures are the same lines in both.
+    let figures = |t: &str| {
+        t.lines()
+            .filter(|l| l.contains("€"))
+            .filter(|l| !evidence.iter().any(|e| l.starts_with(e)))
+            .count()
+    };
+    assert!(figures(&short) > 0 && figures(&short) <= figures(&long));
+}
+
+#[test]
+fn explain_needs_a_cost_report() {
+    let out = run("economics", &["--explain"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--explain needs"));
 }
 
 #[test]
@@ -3958,6 +4009,37 @@ fn scenario_books_in_one_currency_compare_in_it_when_one_has_no_rate() {
 }
 
 #[test]
+fn scenario_text_keeps_caveats_and_hypotheses_for_explain() {
+    let s = scn("scn-explain");
+    let args = ["--scenario-prices", &s.b, "--scenario-model", "m-local"];
+    let short = String::from_utf8(s.run(&args).stdout).unwrap();
+    let mut explained = args.to_vec();
+    explained.push("--explain");
+    let long = String::from_utf8(s.run(&explained).stdout).unwrap();
+    for label in [
+        "  caveat ",
+        "  hypothesis ",
+        "  refuted if ",
+        "  token factor ",
+    ] {
+        assert!(!short.contains(label), "{label} without --explain");
+        assert!(long.contains(label), "{label} with --explain");
+    }
+    for text in [&short, &long] {
+        for part in [
+            "  note ",
+            "  baseline ",
+            "  currency ",
+            "[scenario]",
+            "Not determinable",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+    assert!(short.contains("how to test them: --explain"));
+}
+
+#[test]
 fn scenario_without_a_price_is_not_comparable_and_never_zero() {
     let s = scn("scn-unpriced");
     let e = s.json(&["--scenario-model", "m-local"]);
@@ -4343,6 +4425,16 @@ fn actuals_match_the_hand_calculation_and_keep_the_kinds_apart() {
             assert!(!c[field].as_str().unwrap().is_empty(), "{c}");
         }
     }
+    // The text names the causes as hypotheses; their tests come with --explain.
+    let book = t.scn.a.clone();
+    let text = |extra: &[&str]| {
+        String::from_utf8(t.run_with(&book, &["own-november.json"], extra).stdout).unwrap()
+    };
+    let (short, long) = (text(&[]), text(&["--explain"]));
+    assert!(short.contains("logs_incomplete (hypothesis)"), "{short}");
+    assert!(!short.contains("  test: ") && long.contains("  test: "));
+    assert!(!short.contains("refuted if: ") && long.contains("refuted if: "));
+    assert!(short.contains("how to test them: --explain") && !long.contains("--explain"));
     // File with its hash as origin.
     assert_eq!(r["origin"][0]["file"], "own-november.json");
     assert_eq!(r["origin"][0]["sha256"].as_str().unwrap().len(), 64);
