@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@casoon/pages-theme':
-        specifier: ^0.28.0
-        version: 0.28.0(@astrojs/markdown-satteri@0.4.7)(@types/node@24.19.2)(astro@7.4.8(@types/node@24.19.2)(yaml@2.9.1))
+        specifier: ^0.30.2
+        version: 0.30.2(@astrojs/markdown-satteri@0.4.7)(@types/node@24.19.2)(astro@7.4.8(@types/node@24.19.2)(yaml@2.9.1))
       astro:
         specifier: ^7.4.8
         version: 7.4.8(@types/node@24.19.2)(yaml@2.9.1)
@@ -223,8 +223,8 @@ packages:
     resolution: {integrity: sha512-CuNiSqg7+e1cO/GjffyMOm5Tt2jUF9CWHHnvQ/UkqvtkGfHdgwEC0wpmq7fkN3gxwpRnrAN0WzO3vREKmNolMQ==}
     engines: {node: '>=18'}
 
-  '@casoon/pages-theme@0.28.0':
-    resolution: {integrity: sha512-tWcTklEYPPeyv/D75+QqBGXztmIKcW8bcng+itfTNxqzvJf8rWDRBqfWjRURROgvP6GxBmMn253EVmur55VPFg==}
+  '@casoon/pages-theme@0.30.2':
+    resolution: {integrity: sha512-7ci29TiudFnTdNUFgEht7V6numPC+4rihZzcf2GEcR4QH23HsI/lPysSVtOcPsH7nqCkPQ0dmAoXDvBevibaAg==}
     peerDependencies:
       astro: ^7.3.2
 
@@ -1873,7 +1873,7 @@ snapshots:
     dependencies:
       fontkitten: 1.0.3
 
-  '@casoon/pages-theme@0.28.0(@astrojs/markdown-satteri@0.4.7)(@types/node@24.19.2)(astro@7.4.8(@types/node@24.19.2)(yaml@2.9.1))':
+  '@casoon/pages-theme@0.30.2(@astrojs/markdown-satteri@0.4.7)(@types/node@24.19.2)(astro@7.4.8(@types/node@24.19.2)(yaml@2.9.1))':
     dependencies:
       '@astrojs/mdx': 8.1.2(@astrojs/markdown-satteri@0.4.7)(astro@7.4.8(@types/node@24.19.2)(yaml@2.9.1))
       astro: 7.4.8(@types/node@24.19.2)(yaml@2.9.1)
